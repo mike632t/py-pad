@@ -2,6 +2,8 @@
 #
 #  py-pad
 #
+#  Preserving the memory of WordPad.
+#
 #  A very simple document editor using GTK3.
 #
 #  This  program is free software: you can redistribute it and/or modify it
@@ -23,6 +25,7 @@
 #                      even if the load is cancelled - MT
 #              0.3   - Improved compatibility added support for hex escapes
 #                      and tabs as well as skipping metadata groups - MT
+#                    - Fixed typos in version checking - MT
 
 #
 #  To Do:            - Format toolbar.
@@ -934,7 +937,7 @@ class _rtf_editor(Gtk.Window):
             _unicode_code = int(_rtf_data[_offset + 1:_digit_end])
             if _unicode_code < 0:
               _unicode_code += 65536  # Convert signed 16-bit RTF code point to unsigned Unicode scalar.
-            _unicode_char = unichr(_unicode_code) if sys.version_info < 3 else chr(_unicode_code)
+            _unicode_char = unichr(_unicode_code) if sys.version_info[0] < 3 else chr(_unicode_code)
             self._insert_styled_char(_unicode_char, _state, _font_cache, _colour_cache)
             if _digit_end + 2 < _total_length and _rtf_data[_digit_end:_digit_end + 2] == "\\'":
               _offset = _digit_end + 4  # Skip ANSI \'hh fallback pair following a \uN Unicode escape.
@@ -1174,7 +1177,7 @@ class _rtf_editor(Gtk.Window):
     )
     if _valid_hex:
       _byte_value = int(_hex_digits, 16)
-      _raw_byte = chr(_byte_value) if sys.version_info < 3 else bytes([_byte_value])
+      _raw_byte = chr(_byte_value) if sys.version_info[0] < 3 else bytes([_byte_value])
       try:
         _result = _raw_byte.decode("cp1252")  # Decode standard Windows-1252 RTF code page.
       except UnicodeDecodeError:
