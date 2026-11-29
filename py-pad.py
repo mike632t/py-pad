@@ -18,10 +18,14 @@
 #  with this program.  If not, see <http://gnu.org>.
 #
 #  28 Nov 26   0.1   - Initial version - MT
-#              0.2   - Added menus and a toolbar - MT
-#                    - Resets sthe work space before loading a new document
+#              0.2   - Added menu and default toolbar - MT
+#  29 Nov 26         - Resets the work space before loading a new  document
 #                      even if the load is cancelled - MT
+#              0.3   - Improved compatibility added support for hex escapes
+#                      and tabs as well as skipping metadata groups - MT
+
 #
+#  To Do:            - Format toolbar.
 
 import os, sys, signal
 import gi
@@ -30,7 +34,7 @@ gi.require_version("Gtk", "3.0")
 from gi.repository import Gtk, Gdk, GLib, Pango
 
 NAME = "py-pad"
-VERSION = "0.2"
+VERSION = "0.3"
 DEFAULT_WIDTH = 900
 DEFAULT_HEIGHT = 750
 PAGE_WIDTH = 680
@@ -631,24 +635,17 @@ class _rtf_editor(Gtk.Window):
 
 
   def _load_file(self, _filepath):
-    #  Read a file from disk and deserialize RTF, GTK buffer format, or plain UTF-8 text.
+    #  Read a file from disk and deserialize RTF markup or fall back to plain UTF-8 text.
     if not os.path.isfile(_filepath):
       _error("cannot open '" + _filepath + "': No such file")
     self._current_file = _filepath
     with open(self._current_file, "rb") as _file_handle:
       _raw_bytes = _file_handle.read()
-
     self._loading_file = True  # Suppress insert-text tag inheritance while populating buffer.
     try:
       self._textbuffer.set_text("")
-      if _filepath.lower().endswith(".rtf"):
+      if _filepath.lower().endswith(".rtf") or _raw_bytes.lstrip().startswith(b"{\\rtf"):
         self._deserialize_rtf(_raw_bytes.decode("utf-8", errors="replace"))  # Parse Rich Text Format markup.
-      elif _raw_bytes.startswith(b"GTKTEXTBUFFERCONTENTS-0001"):
-        _tagset_format = self._textbuffer.register_deserialize_tagset(None)  # Load serialized GtkTextBuffer.
-        self._textbuffer.deserialize_set_can_create_tags(_tagset_format, True)
-        self._textbuffer.deserialize(
-          self._textbuffer, _tagset_format, self._textbuffer.get_start_iter(), _raw_bytes
-        )
       else:
         self._textbuffer.set_text(_raw_bytes.decode("utf-8", errors="replace"))  # Fallback to plain UTF-8 text.
     finally:
@@ -880,6 +877,13 @@ class _rtf_editor(Gtk.Window):
           _colour_map[_colour_index] = Gdk.RGBA(_red / 255.0, _green / 255.0, _blue / 255.0, 1.0)
       _rtf_data = _rtf_data[:_colour_table_pos] + _rtf_data[_colour_table_end + 1:]  # Remove parsed colour table.
 
+    for _skip_prefix in ("{\\*", "{\\info", "{\\stylesheet", "{\\generator"):
+      _skip_pos = _rtf_data.find(_skip_prefix)
+      while _skip_pos != -1:
+        _skip_end = self._find_group_end(_rtf_data, _skip_pos)
+        _rtf_data = _rtf_data[:_skip_pos] + _rtf_data[_skip_end + 1:]  # Strip non-body destination groups.
+        _skip_pos = _rtf_data.find(_skip_prefix)
+
     _state = {
       "bold": False,
       "italic": False,
@@ -911,6 +915,12 @@ class _rtf_editor(Gtk.Window):
           if _escape_char in ("\\", "{", "}"):
             self._insert_styled_char(_escape_char, _state, _font_cache, _colour_cache)  # Insert escaped literal.
             _offset += 1
+          elif _escape_char == "'" and _offset + 2 < _total_length:
+            _hex_digits = _rtf_data[_offset + 1:_offset + 3]
+            _decoded_char = self._decode_rtf_hex(_hex_digits)  # Decode Windows-1252 / Latin-1 \'hh escape.
+            if _decoded_char:
+              self._insert_styled_char(_decoded_char, _state, _font_cache, _colour_cache)
+            _offset += 3
           elif (
             _escape_char == "u"
             and _offset + 1 < _total_length
@@ -924,9 +934,12 @@ class _rtf_editor(Gtk.Window):
             _unicode_code = int(_rtf_data[_offset + 1:_digit_end])
             if _unicode_code < 0:
               _unicode_code += 65536  # Convert signed 16-bit RTF code point to unsigned Unicode scalar.
-            _unicode_char = unichr(_unicode_code) if sys.version_info[0] < 3 else chr(_unicode_code)
+            _unicode_char = unichr(_unicode_code) if sys.version_info < 3 else chr(_unicode_code)
             self._insert_styled_char(_unicode_char, _state, _font_cache, _colour_cache)
-            _offset = _digit_end + (1 if _digit_end < _total_length and _rtf_data[_digit_end] == "?" else 0)
+            if _digit_end + 2 < _total_length and _rtf_data[_digit_end:_digit_end + 2] == "\\'":
+              _offset = _digit_end + 4  # Skip ANSI \'hh fallback pair following a \uN Unicode escape.
+            else:
+              _offset = _digit_end + (1 if _digit_end < _total_length and _rtf_data[_digit_end] == "?" else 0)
           else:
             _word_end = _offset
             while _word_end < _total_length and _rtf_data[_word_end].isalpha():
@@ -978,6 +991,8 @@ class _rtf_editor(Gtk.Window):
       _state["align"] = self._tag_left
     elif _control_word == "pard":
       _state["align"] = self._tag_left  # Reset paragraph properties to default left alignment.
+    elif _control_word == "tab":
+      self._insert_styled_char("\t", _state, _font_cache, _colour_cache)  # Insert literal tab character.
     elif _control_word == "plain":
       _state["bold"] = False
       _state["italic"] = False
@@ -1149,6 +1164,23 @@ class _rtf_editor(Gtk.Window):
       if _digit_end > _digit_start:
         _result = int(_text[_digit_start:_digit_end])
     return _result
+
+
+  def _decode_rtf_hex(self, _hex_digits):
+    #  Decode a two-digit RTF \'hh hexadecimal escape using Windows-1252 with Latin-1 fallback.
+    _result = None
+    _valid_hex = len(_hex_digits) == 2 and all(
+      _character in "0123456789abcdefABCDEF" for _character in _hex_digits
+    )
+    if _valid_hex:
+      _byte_value = int(_hex_digits, 16)
+      _raw_byte = chr(_byte_value) if sys.version_info < 3 else bytes([_byte_value])
+      try:
+        _result = _raw_byte.decode("cp1252")  # Decode standard Windows-1252 RTF code page.
+      except UnicodeDecodeError:
+        _result = _raw_byte.decode("latin-1")  # Fallback for undefined Windows-1252 byte slots.
+    return _result
+
 
 
 #
