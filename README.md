@@ -12,9 +12,9 @@ Written for python 2 or python 3 using GTK3.
 
 ### Features
 
-* Can read and write Rich Text Format (`.rtf`) files.
-* efaults to plain text if
 * Classic menu bar (`File`, `Edit`, `Format`, `Help`) and toolbar.
+* Can read and write Rich Text Format (`.rtf`) files.
+* Defaults to plain text for other file types.
 
 ### Requirements
 

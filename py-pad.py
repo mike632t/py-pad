@@ -18,11 +18,10 @@
 #  with this program.  If not, see <http://gnu.org>.
 #
 #  28 Nov 26   0.1   - Initial version - MT
-#              0.2   - Added menu and default toolbar - MT
-#                    - Resets the work space before loading a new  document
+#              0.2   - Added menus and a toolbar - MT
+#                    - Resets sthe work space before loading a new document
 #                      even if the load is cancelled - MT
 #
-#  To Do:            - Format toolbar.
 
 import os, sys, signal
 import gi
@@ -632,17 +631,24 @@ class _rtf_editor(Gtk.Window):
 
 
   def _load_file(self, _filepath):
-    #  Read a file from disk and deserialize RTF markup or fall back to plain UTF-8 text.
+    #  Read a file from disk and deserialize RTF, GTK buffer format, or plain UTF-8 text.
     if not os.path.isfile(_filepath):
       _error("cannot open '" + _filepath + "': No such file")
     self._current_file = _filepath
     with open(self._current_file, "rb") as _file_handle:
       _raw_bytes = _file_handle.read()
+
     self._loading_file = True  # Suppress insert-text tag inheritance while populating buffer.
     try:
       self._textbuffer.set_text("")
-      if _filepath.lower().endswith(".rtf") or _raw_bytes.lstrip().startswith(b"{\\rtf"):
+      if _filepath.lower().endswith(".rtf"):
         self._deserialize_rtf(_raw_bytes.decode("utf-8", errors="replace"))  # Parse Rich Text Format markup.
+      elif _raw_bytes.startswith(b"GTKTEXTBUFFERCONTENTS-0001"):
+        _tagset_format = self._textbuffer.register_deserialize_tagset(None)  # Load serialized GtkTextBuffer.
+        self._textbuffer.deserialize_set_can_create_tags(_tagset_format, True)
+        self._textbuffer.deserialize(
+          self._textbuffer, _tagset_format, self._textbuffer.get_start_iter(), _raw_bytes
+        )
       else:
         self._textbuffer.set_text(_raw_bytes.decode("utf-8", errors="replace"))  # Fallback to plain UTF-8 text.
     finally:
