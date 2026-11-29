@@ -15,30 +15,36 @@
 #  Public License for more details.
 #
 #  You should have received a copy of the GNU General Public License  along
-#  with this program.  If not, see <http://www.gnu.org/licenses/>.
+#  with this program.  If not, see <http://gnu.org>.
 #
 #  28 Nov 26   0.1   - Initial version - MT
+#              0.2   - Added menu and default toolbar - MT
+#                    - Resets the work space before loading a new  document
+#                      even if the load is cancelled - MT
 #
+#  To Do:            - Format toolbar.
 
-import os, sys
+import os, sys, signal
 import gi
 
 gi.require_version("Gtk", "3.0")
-from gi.repository import Gtk, Gdk, Pango
+from gi.repository import Gtk, Gdk, GLib, Pango
 
 NAME = "py-pad"
 VERSION = "0.2"
-DEFAULT_WIDTH = 1050
+DEFAULT_WIDTH = 900
 DEFAULT_HEIGHT = 750
 PAGE_WIDTH = 680
 PAGE_HEIGHT = 900
-PAGE_MARGIN = 50
-SIDEBAR_WIDTH = 250
-DEFAULT_FONT = "Sans 12"
+TOP_MARGIN = 50
+BOTTOM_MARGIN = 50
+LEFT_MARGIN = 50
+RIGHT_MARGIN = 50
+DEFAULT_FONT = "Sans 11"
 
 
 #
-#  Command-line interface helpers.
+#-- Command-line interface helpers.
 #
 
 def _about():
@@ -69,69 +75,66 @@ def _error(_message):
 
 
 #
-#  Main GTK 3 RTF editor window.
+#-- RTF editor class.
 #
 
 class _rtf_editor(Gtk.Window):
 
-  #
-  #  Window initialization and document canvas setup.
-  #
-
   def __init__(self, _initial_file=None):
-    #  Initialize the main editor window, document sheet, and sidebar layout.
+    #  Initialize the main editor window, menu bar, toolbar, and document sheet.
     super(_rtf_editor, self).__init__(title="Untitled - " + NAME)
     self.set_default_size(DEFAULT_WIDTH, DEFAULT_HEIGHT)
     self._current_file = None  # Track active file path on disk (None if unsaved).
+    self._dialog_open = False  # Guard flag to preserve selection highlight while modal dialogs run.
+    self._loading_file = False  # Guard flag to suppress tag inheritance during file deserialization.
+    self._current_font_desc = Pango.FontDescription.from_string(DEFAULT_FONT)
+    self._current_rgba = Gdk.RGBA(0.0, 0.0, 0.0, 1.0)
 
-    _main_vbox = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)  # Primary vertical layout container.
+    _main_vbox = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)  # Primary vertical layout.
     self.add(_main_vbox)
 
     _menubar = self._create_menubar()  # Build classic GTK 3 menu bar.
     _main_vbox.pack_start(_menubar, False, False, 0)
 
-    _workspace_hbox = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=0)  # Split canvas and sidebar.
-    _main_vbox.pack_start(_workspace_hbox, True, True, 0)
+    _toolbar = self._create_toolbar()  # Build quick-action toolbar.
+    _main_vbox.pack_start(_toolbar, False, False, 0)
 
     _scrolled_window = Gtk.ScrolledWindow()  # Provide scrollbars when sheet exceeds viewport.
     _scrolled_window.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
-    _workspace_hbox.pack_start(_scrolled_window, True, True, 0)
+    _scrolled_window.set_propagate_natural_width(False)  # Allow window to shrink narrower than PAGE_WIDTH.
+    _main_vbox.pack_start(_scrolled_window, True, True, 0)
 
     self._apply_css()  # Register screen-level CSS before instantiating themed widgets.
-    _canvas_background = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
-    _canvas_background.get_style_context().add_class("desk-backdrop")  # Grey desk backdrop surrounding the page.
-    _scrolled_window.add(_canvas_background)
+    _canvas_backdrop = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)  # Paint grey desk backdrop cleanly.
+    _canvas_backdrop.get_style_context().add_class("desk-backdrop")
+    _scrolled_window.add(_canvas_backdrop)
 
-    self._textview = Gtk.TextView()  # Primary editable document sheet widget.
-    self._textview.set_wrap_mode(Gtk.WrapMode.WORD_CHAR)  # Wrap at word boundaries, breaking long words if needed.
-    self._textview.set_left_margin(PAGE_MARGIN)
-    self._textview.set_right_margin(PAGE_MARGIN)
-    self._textview.set_top_margin(PAGE_MARGIN)
-    self._textview.set_bottom_margin(PAGE_MARGIN)
+    self._textview = Gtk.TextView()  # Fixed-width editable document sheet.
+    self._textview.set_wrap_mode(Gtk.WrapMode.WORD_CHAR)  # Wrap at word boundaries, breaking long words.
+    self._textview.set_left_margin(LEFT_MARGIN)
+    self._textview.set_right_margin(RIGHT_MARGIN)
+    self._textview.set_top_margin(TOP_MARGIN)
+    self._textview.set_bottom_margin(BOTTOM_MARGIN)
+    self._textview.set_halign(Gtk.Align.CENTER)
     self._textview.set_size_request(PAGE_WIDTH, PAGE_HEIGHT)
     self._textbuffer = self._textview.get_buffer()
     self._textview.connect("focus-in-event", self._on_textview_focus_in)
 
-    _page_align = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL)  # Center the fixed-width sheet horizontally.
-    _page_align.pack_start(Gtk.Box(), True, True, 0)  # Flexible left spacer.
-    _page_align.pack_start(self._textview, False, False, 20)
-    _page_align.pack_start(Gtk.Box(), True, True, 0)  # Flexible right spacer.
-    _canvas_background.pack_start(_page_align, True, True, 20)
+    _canvas_backdrop.pack_start(self._textview, True, True, 0)
 
-    self._setup_text_tags()  # Create reusable Pango/GTK formatting tags.
-
-    self._sidebar = self._create_sidebar()  # Build sidebar.
-    self._updating_sidebar = False  # Guard flag to prevent recursive widget signal loops.
-    self._textbuffer.connect("mark-set", self._on_cursor_moved)
+    self._setup_text_tags()  # Create reusable Pango and GTK formatting tags.
     self._textbuffer.connect_after("insert-text", self._on_insert_text)
-    _workspace_hbox.pack_start(self._sidebar, False, False, 0)
+    self._textbuffer.connect("apply-tag", self._on_buffer_tag_changed)
+    self._textbuffer.connect("remove-tag", self._on_buffer_tag_changed)
+    self.connect("delete-event", self._on_delete_event)
+    self._textview.grab_focus()  # Place initial keyboard focus on the document sheet instead of the toolbar.
 
     if _initial_file:
       self._load_file(_initial_file)  # Load document specified on the command line.
 
 
   def _apply_css(self):
-    #  Inject screen-wide CSS to style the desk backdrop, default sheet font, and selection colours.
+    #  Inject screen-wide CSS to style the desk backdrop, toolbar separator, and sheet defaults.
     _font_desc = Pango.FontDescription.from_string(DEFAULT_FONT)
     _family = _font_desc.get_family() or "Sans"
     _points = (_font_desc.get_size() / float(Pango.SCALE)) if _font_desc.get_size() > 0 else 12.0
@@ -139,7 +142,17 @@ class _rtf_editor(Gtk.Window):
       ".desk-backdrop {\n"
       "  background-color: #e0e0e0;\n"
       "}\n"
+      "toolbar separator {\n"
+      "  min-width: 1px;\n"
+      "  margin-left: 6px;\n"
+      "  margin-right: 6px;\n"
+      "  margin-top: 4px;\n"
+      "  margin-bottom: 4px;\n"
+      "  background-color: #b0b0b0;\n"
+      "}\n"
       "textview {\n"
+      "  background-color: #ffffff;\n"
+      "  color: #000000;\n"
       "  font-family: \"" + _family + "\";\n"
       "  font-size: " + format(_points, "g") + "pt;\n"
       "}\n"
@@ -169,7 +182,6 @@ class _rtf_editor(Gtk.Window):
     self._tag_right = self._textbuffer.create_tag("right", justification=Gtk.Justification.RIGHT)
     self._tag_justify = self._textbuffer.create_tag("justify", justification=Gtk.Justification.FILL)
 
-    # Query current GTK theme selection colours so simulated highlights match native selections.
     _style_context = self._textview.get_style_context()
     _found_bg, _bg_rgba = _style_context.lookup_color("theme_selected_bg_color")
     _found_fg, _fg_rgba = _style_context.lookup_color("theme_selected_fg_color")
@@ -182,44 +194,92 @@ class _rtf_editor(Gtk.Window):
     )
 
 
+  def _on_buffer_tag_changed(self, _buffer, _tag, _start_iter, _end_iter):
+    #  Mark the document buffer as modified when user-facing formatting tags change.
+    if _tag != self._tag_highlight and not self._loading_file and not self._dialog_open:
+      if _tag.get_property("name") not in ("gtk-spell-misspelled",):
+        _is_format_tag = (
+          _tag in (
+            self._tag_bold, self._tag_italic, self._tag_underline,
+            self._tag_left, self._tag_center, self._tag_right, self._tag_justify,
+          )
+          or _tag.get_property("family-set")
+          or _tag.get_property("size-set")
+          or _tag.get_property("foreground-set")
+        )
+        if _is_format_tag:
+          _buffer.set_modified(True)
+
+
   def _on_textview_focus_in(self, _widget, _event):
-    #  Remove temporary selection highlight tag when the editor regains keyboard focus.
-    if not getattr(self, "_dialog_open", False):
+    #  Clear temporary selection highlight tags when the text view regains focus.
+    if not self._dialog_open:
       _start_all, _end_all = self._textbuffer.get_bounds()
-      self._textbuffer.remove_tag(self._tag_highlight, _start_all, _end_all)  # Restore native GTK selection.
-    return False
+      self._textbuffer.remove_tag(self._tag_highlight, _start_all, _end_all)
+    _result = False
+    return _result
 
 
   def _on_insert_text(self, _buffer, _location, _text, _byte_length):
-    #  Inherit active character formatting onto newly typed text.
-    _char_length = len(_text)
-    if not self._updating_sidebar and not getattr(self, "_loading_file", False) and _char_length > 0:
-      _end_iter = _location.copy()  # Iterator positioned immediately after inserted text.
+    #  Propagate formatting tags from the preceding character onto newly typed text.
+    if not self._loading_file and len(_text) > 0:
+      _char_length = len(_text)
+      _end_iter = _location.copy()
       _start_iter = _location.copy()
-      _start_iter.backward_chars(_char_length)  # Rewind iterator to start of newly inserted span.
+      _start_iter.backward_chars(_char_length)
 
       _probe_iter = _start_iter.copy()
       if _probe_iter.get_offset() > 0:
-        _probe_iter.backward_char()  # Sample character immediately preceding the insertion point.
+        _probe_iter.backward_char()  # Sample character immediately preceding newly typed text.
         for _tag in _probe_iter.get_tags():
-          _buffer.apply_tag(_tag, _start_iter, _end_iter)  # Propagate preceding character tags forward.
-      else:
-        # Apply active sidebar button states when typing at offset 0 of an empty buffer.
-        if self._button_bold.get_active():
-          _buffer.apply_tag(self._tag_bold, _start_iter, _end_iter)
-        if self._button_italic.get_active():
-          _buffer.apply_tag(self._tag_italic, _start_iter, _end_iter)
-        if self._button_underline.get_active():
-          _buffer.apply_tag(self._tag_underline, _start_iter, _end_iter)
-        _align_applied = False
-        for _tag, _button in self._align_buttons.items():
-          if not _align_applied and _button.get_active():
+          if _tag != self._tag_highlight:
             _buffer.apply_tag(_tag, _start_iter, _end_iter)
-            _align_applied = True
+
+
+  def _confirm_discard_changes(self):
+    #  Prompt the user to save unsaved changes before closing or replacing the active document.
+    _result = True
+    if self._textbuffer.get_modified():
+      _document_name = os.path.basename(self._current_file) if self._current_file else "Untitled"
+      _dialog = Gtk.MessageDialog(
+        transient_for=self,
+        modal=True,
+        message_type=Gtk.MessageType.WARNING,
+        buttons=Gtk.ButtonsType.NONE,
+        text="Save changes to '" + _document_name + "' before closing?",
+      )
+      _dialog.format_secondary_text("If you don't save, your recent changes will be permanently lost.")
+      _dialog.add_buttons(
+        "Close without Saving", Gtk.ResponseType.NO,
+        Gtk.STOCK_CANCEL, Gtk.ResponseType.CANCEL,
+        Gtk.STOCK_SAVE, Gtk.ResponseType.YES,
+      )
+      _dialog.set_default_response(Gtk.ResponseType.YES)
+      _response = _dialog.run()
+      _dialog.destroy()
+
+      if _response == Gtk.ResponseType.YES:
+        self._on_save(None)
+        _result = not self._textbuffer.get_modified()
+      else:
+        _result = (_response == Gtk.ResponseType.NO)
+    return _result
+
+
+  def _on_delete_event(self, _widget, _event):
+    #  Intercept window close events to confirm discarding unsaved buffer changes.
+    _result = not self._confirm_discard_changes()
+    return _result
+
+
+  def _on_exit(self, _widget):
+    #  Confirm unsaved changes and terminate the GTK main loop.
+    if self._confirm_discard_changes():
+      Gtk.main_quit()
 
 
   #
-  #  Menu bar construction and dialog handlers.
+  #  Menu bar and toolbar construction.
   #
 
   def _create_menubar(self):
@@ -236,7 +296,7 @@ class _rtf_editor(Gtk.Window):
       ("Save As...", self._on_save_as),
       ("Reload", self._on_reload),
       (None, None),
-      ("Exit", Gtk.main_quit),
+      ("Exit", self._on_exit),
     ]
     self._populate_menu(_file_menu, _file_entries)
 
@@ -244,27 +304,27 @@ class _rtf_editor(Gtk.Window):
     _edit_item = Gtk.MenuItem(label="Edit")
     _edit_item.set_submenu(_edit_menu)
     _edit_entries = [
-      ("Cut", lambda _widget: self._textbuffer.cut_clipboard(Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD), True)),
-      ("Copy", lambda _widget: self._textbuffer.copy_clipboard(Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD))),
-      ("Paste", lambda _widget: self._textbuffer.paste_clipboard(Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD), None, True)),
+      ("Cut", self._on_cut),
+      ("Copy", self._on_copy),
+      ("Paste", self._on_paste),
       ("Delete", self._on_delete_selection),
       (None, None),
       ("Preferences", self._on_preferences_dialog),
     ]
     self._populate_menu(_edit_menu, _edit_entries)
 
-    _format_menu = Gtk.Menu()  # Typography and paragraph alignment submenu.
+    _format_menu = Gtk.Menu()  # Typography, alignment, and text colour submenu.
     _format_item = Gtk.MenuItem(label="Format")
     _format_item.set_submenu(_format_menu)
-    _format_item.connect("select", lambda _widget: self._save_selection_marks())  # Save selection before focus loss.
+    _format_item.connect("select", self._on_format_menu_select)
     _format_entries = [
       ("Font...", self._on_format_font_dialog),
-      ("Paragraph...", self._on_format_paragraph_dialog),
-      ("Colour", self._on_format_colour_dialog),
+      ("Alignment...", self._on_format_alignment_dialog),
+      ("Colour", self._on_format_color_dialog),
     ]
     self._populate_menu(_format_menu, _format_entries)
 
-    _help_menu = Gtk.Menu()  # License and version info submenu.
+    _help_menu = Gtk.Menu()  # License and version metadata submenu.
     _help_item = Gtk.MenuItem(label="Help")
     _help_item.set_submenu(_help_menu)
     _help_entries = [
@@ -277,7 +337,8 @@ class _rtf_editor(Gtk.Window):
     _menubar.append(_edit_item)
     _menubar.append(_format_item)
     _menubar.append(_help_item)
-    return _menubar
+    _result = _menubar
+    return _result
 
 
   def _populate_menu(self, _menu, _entries):
@@ -291,40 +352,243 @@ class _rtf_editor(Gtk.Window):
         _menu.append(_menu_item)
 
 
+  def _create_toolbar(self):
+    #  Construct the quick-action toolbar with file, clipboard, colour, and find controls.
+    _toolbar = Gtk.Toolbar()
+    _toolbar.set_style(Gtk.ToolbarStyle.ICONS)
+
+    _toolbar_items = [
+      ("New", "document-new", self._on_new),
+      ("Open", "document-open", self._on_open),
+      ("Save", "document-save", self._on_save),
+      (" ", None, None),
+      ("Cut", "edit-cut", self._on_cut),
+      ("Paste", "edit-paste", self._on_paste),
+      ("Copy", "edit-copy", self._on_copy),
+      (" ", None, None),
+      ("Colour", "gtk-select-color", self._on_toolbar_color),
+      ("Find", "edit-find", self._on_find_dialog),
+    ]
+
+    for _label, _icon_name, _callback in _toolbar_items:
+      if _label is None:
+        _toolbar.insert(Gtk.SeparatorToolItem(), -1)
+      elif _label == " ":
+        _spacer = Gtk.SeparatorToolItem()
+        _spacer.set_draw(False)  # Insert invisible spacer between button groups.
+        _toolbar.insert(_spacer, -1)
+      else:
+        _button = Gtk.ToolButton(label=_label)
+        _button.set_icon_name(_icon_name)
+        _button.set_tooltip_text(_label)
+        _button.connect("clicked", _callback)
+        _toolbar.insert(_button, -1)
+
+    _result = _toolbar
+    return _result
+
+
+  def _on_format_menu_select(self, _widget):
+    #  Save current selection marks before menu focus steals native selection highlight.
+    self._save_selection_marks()
+
+
+  def _on_toolbar_color(self, _widget):
+    #  Preserve selection marks from the toolbar and launch the colour chooser dialog.
+    self._save_selection_marks()
+    self._on_format_color_dialog(_widget)
+
+
+  def _on_find_dialog(self, _widget):
+    #  Placeholder handler for the toolbar Find action.
+    _result = None
+    return _result
+
+
+  def _on_cut(self, _widget):
+    #  Cut selected text from the document buffer to the system clipboard.
+    self._textbuffer.cut_clipboard(Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD), True)
+
+
+  def _on_copy(self, _widget):
+    #  Copy selected text from the document buffer to the system clipboard.
+    self._textbuffer.copy_clipboard(Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD))
+
+
+  def _on_paste(self, _widget):
+    #  Paste text from the system clipboard into the document buffer.
+    self._textbuffer.paste_clipboard(Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD), None, True)
+
+
   def _on_delete_selection(self, _widget):
     #  Delete the currently selected text range from the document buffer.
     self._textbuffer.delete_selection(True, True)
 
 
-  def _on_reload(self, _widget):
-    #  Reload the active file from disk, discarding unsaved edits.
-    if self._current_file and os.path.isfile(self._current_file):
-      self._load_file(self._current_file)
-
+  #
+  #  Formatting and informational dialogs.
+  #
 
   def _on_preferences_dialog(self, _widget):
-    #  Display the Preferences dialog to toggle sidebar visibility.
-    _dialog = Gtk.Dialog(title="Preferences", parent=self, flags=0)
+    #  Display the Preferences dialog showing default document font settings.
+    _dialog = Gtk.Dialog(title="Preferences", transient_for=self, modal=True)
     _dialog.add_buttons(Gtk.STOCK_CLOSE, Gtk.ResponseType.CLOSE)
     _content_box = _dialog.get_content_area()
     _content_box.set_margin_top(15)
     _content_box.set_margin_bottom(15)
     _content_box.set_margin_start(15)
     _content_box.set_margin_end(15)
-    _check_sidebar = Gtk.CheckButton(label="Show sidebar")
-    _check_sidebar.set_active(self._sidebar.get_visible())  # Sync checkbox with current sidebar state.
-    _check_sidebar.connect("toggled", lambda _widget: self._sidebar.set_visible(_widget.get_active()))
-    _content_box.add(_check_sidebar)
+    _font_label = Gtk.Label(label="Default Font: " + DEFAULT_FONT)
+    _content_box.add(_font_label)
     _dialog.show_all()
     _dialog.run()
     _dialog.destroy()
 
 
+  def _on_format_font_dialog(self, _widget):
+    #  Open a modal font chooser dialog and apply the chosen typeface and weight to the selection.
+    self._dialog_open = True
+    if not getattr(self, "_saved_sel_start", None):
+      self._save_selection_marks()
+
+    _probe_iter = self._get_cursor_probe()
+    _font_desc = self._current_font_desc.copy()
+    for _tag in _probe_iter.get_tags():
+      if _tag.get_property("family-set") and _tag.get_property("family"):
+        _font_desc.set_family(_tag.get_property("family"))
+      if _tag.get_property("size-set"):
+        _font_desc.set_size(_tag.get_property("size"))
+    if _probe_iter.has_tag(self._tag_bold):
+      _font_desc.set_weight(Pango.Weight.BOLD)
+    if _probe_iter.has_tag(self._tag_italic):
+      _font_desc.set_style(Pango.Style.ITALIC)
+
+    _dialog = Gtk.FontChooserDialog(title="Select Font", transient_for=self, modal=True)
+    _dialog.set_font_desc(_font_desc)
+    _dialog.set_filter_func(self._filter_font_families)  # Exclude MathJax symbol font families.
+    _response = _dialog.run()
+    _new_desc = _dialog.get_font_desc().copy() if _response == Gtk.ResponseType.OK else None
+    _dialog.destroy()
+    self._dialog_open = False
+
+    _bounds = self._restore_selection_marks()
+    if _new_desc and _bounds:
+      self._current_font_desc = _new_desc
+      _start_iter, _end_iter = _bounds
+      _scan_iter = _start_iter.copy()
+      while _scan_iter.compare(_end_iter) < 0:
+        for _old_tag in _scan_iter.get_tags():
+          if _old_tag.get_property("family-set") or _old_tag.get_property("size-set"):
+            self._textbuffer.remove_tag(_old_tag, _start_iter, _end_iter)
+        _scan_iter.forward_char()
+
+      _family = _new_desc.get_family() or "Sans"
+      _points = (_new_desc.get_size() / float(Pango.SCALE)) if _new_desc.get_size() > 0 else 12.0
+      _font_tag = self._make_font_tag(_family, _points)
+      self._textbuffer.apply_tag(_font_tag, _start_iter, _end_iter)
+
+      if _new_desc.get_weight() >= Pango.Weight.BOLD:
+        self._textbuffer.apply_tag(self._tag_bold, _start_iter, _end_iter)
+      else:
+        self._textbuffer.remove_tag(self._tag_bold, _start_iter, _end_iter)
+
+      if _new_desc.get_style() == Pango.Style.ITALIC:
+        self._textbuffer.apply_tag(self._tag_italic, _start_iter, _end_iter)
+      else:
+        self._textbuffer.remove_tag(self._tag_italic, _start_iter, _end_iter)
+
+      self._raise_style_tags()  # Keep bold, italic, and underline priority above font tags.
+    self._textview.grab_focus()
+
+
+  def _filter_font_families(self, _family, _face):
+    #  Filter out MathJax internal font families from the font chooser dialog.
+    _result = not _family.get_name().startswith("MathJax_")
+    return _result
+
+
+  def _on_format_alignment_dialog(self, _widget):
+    #  Open a modal radio-button dialog to set paragraph justification.
+    _dialog = Gtk.Dialog(title="Alignment", transient_for=self, modal=True)
+    _dialog.add_buttons(Gtk.STOCK_CANCEL, Gtk.ResponseType.CANCEL, Gtk.STOCK_OK, Gtk.ResponseType.OK)
+    _content_box = _dialog.get_content_area()
+    _content_box.set_spacing(8)
+    _content_box.set_margin_top(15)
+    _content_box.set_margin_bottom(15)
+    _content_box.set_margin_start(15)
+    _content_box.set_margin_end(15)
+
+    _radio_left = Gtk.RadioButton.new_with_label_from_widget(None, "Left")
+    _radio_center = Gtk.RadioButton.new_with_label_from_widget(_radio_left, "Centre")
+    _radio_right = Gtk.RadioButton.new_with_label_from_widget(_radio_left, "Right")
+    _radio_justify = Gtk.RadioButton.new_with_label_from_widget(_radio_left, "Justify")
+
+    _probe_iter = self._get_cursor_probe()
+    if _probe_iter.has_tag(self._tag_center):
+      _radio_center.set_active(True)
+    elif _probe_iter.has_tag(self._tag_right):
+      _radio_right.set_active(True)
+    elif _probe_iter.has_tag(self._tag_justify):
+      _radio_justify.set_active(True)
+    else:
+      _radio_left.set_active(True)
+
+    for _radio_button in (_radio_left, _radio_center, _radio_right, _radio_justify):
+      _content_box.pack_start(_radio_button, False, False, 0)
+
+    _dialog.show_all()
+    if _dialog.run() == Gtk.ResponseType.OK:
+      if _radio_center.get_active():
+        self._apply_alignment(self._tag_center)
+      elif _radio_right.get_active():
+        self._apply_alignment(self._tag_right)
+      elif _radio_justify.get_active():
+        self._apply_alignment(self._tag_justify)
+      else:
+        self._apply_alignment(self._tag_left)
+    _dialog.destroy()
+    self._textview.grab_focus()
+
+
+  def _on_format_color_dialog(self, _widget):
+    #  Open a modal colour chooser dialog and apply the chosen foreground colour to the selection.
+    self._dialog_open = True
+    if not getattr(self, "_saved_sel_start", None):
+      self._save_selection_marks()
+
+    _probe_iter = self._get_cursor_probe()
+    _rgba = self._current_rgba
+    for _tag in _probe_iter.get_tags():
+      if _tag.get_property("foreground-set"):
+        _rgba = _tag.get_property("foreground-rgba")
+
+    _dialog = Gtk.ColorChooserDialog(title="Select Text Colour", transient_for=self, modal=True)
+    _dialog.set_rgba(_rgba)
+    _response = _dialog.run()
+    _new_rgba = _dialog.get_rgba() if _response == Gtk.ResponseType.OK else None
+    _dialog.destroy()
+    self._dialog_open = False
+
+    _bounds = self._restore_selection_marks()
+    if _new_rgba and _bounds:
+      self._current_rgba = _new_rgba
+      _start_iter, _end_iter = _bounds
+      _scan_iter = _start_iter.copy()
+      while _scan_iter.compare(_end_iter) < 0:
+        for _old_tag in _scan_iter.get_tags():
+          if _old_tag.get_property("foreground-set"):
+            self._textbuffer.remove_tag(_old_tag, _start_iter, _end_iter)
+        _scan_iter.forward_char()
+      _colour_tag = self._textbuffer.create_tag(None, foreground_rgba=_new_rgba)
+      self._textbuffer.apply_tag(_colour_tag, _start_iter, _end_iter)
+    self._textview.grab_focus()
+
+
   def _on_help_license(self, _widget):
     #  Display the GNU GPLv3+ license notice in a message dialog.
     _dialog = Gtk.MessageDialog(
-      parent=self,
-      flags=0,
+      transient_for=self,
+      modal=True,
       message_type=Gtk.MessageType.INFO,
       buttons=Gtk.ButtonsType.OK,
       text="GNU General Public License v3+",
@@ -350,303 +614,55 @@ class _rtf_editor(Gtk.Window):
     _about_dialog.destroy()
 
 
-  def _on_format_font_dialog(self, _widget):
-    #  Open a modal font chooser dialog and apply the chosen typeface to the selection.
-    self._dialog_open = True  # Prevent focus-in handler from clearing simulated selection highlight.
-    if not getattr(self, "_saved_sel_start", None):
-      self._save_selection_marks()
-
-    _dialog = Gtk.FontChooserDialog(title="Select Font", transient_for=self, modal=True)
-    _current_desc = getattr(self, "_current_font_desc", Pango.FontDescription.from_string(DEFAULT_FONT))
-    _dialog.set_font_desc(_current_desc)
-
-    _response = _dialog.run()
-    _new_desc = _dialog.get_font_desc().copy() if _response == Gtk.ResponseType.OK else None
-    _dialog.destroy()
-    self._dialog_open = False
-
-    if _new_desc:
-      self._current_font_desc = _new_desc
-      self._apply_font_desc(_new_desc)
-    else:
-      self._restore_selection_marks()  # Restore selection if user cancelled the dialog.
-    self._textview.grab_focus()
-    self._sync_sidebar_to_cursor()
-
-
-  def _on_font_changed(self, _font_button):
-    #  Handle font selection updates triggered from the sidebar font button.
-    if not self._updating_sidebar:
-      self._apply_font_string(_font_button.get_font())
-      self._textview.grab_focus()
-      self._sync_sidebar_to_cursor()
-
-
-  def _on_format_paragraph_dialog(self, _widget):
-    #  Open a modal radio-button dialog to set paragraph justification.
-    _dialog = Gtk.Dialog(title="Paragraph Alignment", parent=self, flags=0)
-    _dialog.add_buttons(Gtk.STOCK_CANCEL, Gtk.ResponseType.CANCEL, Gtk.STOCK_OK, Gtk.ResponseType.OK)
-    _content_box = _dialog.get_content_area()
-    _content_box.set_spacing(8)
-    _content_box.set_margin_top(15)
-    _content_box.set_margin_bottom(15)
-    _content_box.set_margin_start(15)
-    _content_box.set_margin_end(15)
-
-    _radio_left = Gtk.RadioButton.new_with_label_from_widget(None, "Left")
-    _radio_center = Gtk.RadioButton.new_with_label_from_widget(_radio_left, "Centre")
-    _radio_right = Gtk.RadioButton.new_with_label_from_widget(_radio_left, "Right")
-    _radio_justify = Gtk.RadioButton.new_with_label_from_widget(_radio_left, "Justify")
-
-    # Pre-select the radio button matching current paragraph alignment.
-    if self._align_buttons[self._tag_center].get_active():
-      _radio_center.set_active(True)
-    elif self._align_buttons[self._tag_right].get_active():
-      _radio_right.set_active(True)
-    elif self._align_buttons[self._tag_justify].get_active():
-      _radio_justify.set_active(True)
-    else:
-      _radio_left.set_active(True)
-
-    for _radio_button in (_radio_left, _radio_center, _radio_right, _radio_justify):
-      _content_box.pack_start(_radio_button, False, False, 0)
-
-    _dialog.show_all()
-    if _dialog.run() == Gtk.ResponseType.OK:
-      if _radio_center.get_active():
-        self._apply_alignment(self._tag_center)
-      elif _radio_right.get_active():
-        self._apply_alignment(self._tag_right)
-      elif _radio_justify.get_active():
-        self._apply_alignment(self._tag_justify)
-      else:
-        self._apply_alignment(self._tag_left)
-      self._sync_sidebar_to_cursor()
-    _dialog.destroy()
-
-
-  def _on_format_colour_dialog(self, _widget):
-    #  Open a modal colour chooser dialog and apply the chosen text colour.
-    self._dialog_open = True
-    if not getattr(self, "_saved_sel_start", None):
-      self._save_selection_marks()
-
-    _dialog = Gtk.ColorChooserDialog(title="Select Text Colour", transient_for=self, modal=True)
-    _current_rgba = getattr(self, "_current_rgba", Gdk.RGBA(0.0, 0.0, 0.0, 1.0))
-    _dialog.set_rgba(_current_rgba)
-
-    _response = _dialog.run()
-    _new_rgba = _dialog.get_rgba() if _response == Gtk.ResponseType.OK else None
-    _dialog.destroy()
-    self._dialog_open = False
-
-    if _new_rgba:
-      self._current_rgba = _new_rgba
-      self._apply_colour_rgba(_new_rgba)
-    else:
-      self._restore_selection_marks()  # Restore selection if user cancelled the dialog.
-    self._textview.grab_focus()
-    self._sync_sidebar_to_cursor()
-
-
-  def _on_colour_changed(self, _colour_button):
-    #  Handle colour selection updates triggered from the sidebar colour button.
-    if not self._updating_sidebar:
-      self._apply_colour_rgba(_colour_button.get_rgba())
-      self._textview.grab_focus()
-      self._sync_sidebar_to_cursor()
-
-  #
-  #  Create sidebar.
-  #
-
-  def _create_sidebar(self):
-    #  Construct the right-hand sidebar with font, style, colour, and alignment controls.
-    _sidebar_vbox = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
-    _sidebar_vbox.set_size_request(SIDEBAR_WIDTH, -1)
-    _sidebar_vbox.set_margin_top(15)
-    _sidebar_vbox.set_margin_bottom(15)
-    _sidebar_vbox.set_margin_start(15)
-    _sidebar_vbox.set_margin_end(15)
-
-    _title_label = Gtk.Label()
-    _title_label.set_markup("<b>Format</b>")
-    _title_label.set_halign(Gtk.Align.START)
-    _sidebar_vbox.pack_start(_title_label, False, False, 0)
-    _sidebar_vbox.pack_start(Gtk.Separator(), False, False, 0)
-
-    _font_label = Gtk.Label(label="Font & Size")
-    _font_label.set_halign(Gtk.Align.START)
-    _sidebar_vbox.pack_start(_font_label, False, False, 0)
-
-    self._font_button = Gtk.FontButton()  # Font family and point-size selector button.
-    self._font_button.set_can_focus(False)  # Prevent button click from stealing text selection focus.
-    self._font_button.set_font(DEFAULT_FONT)
-    self._font_button.connect("clicked", lambda _widget: self._save_selection_marks())
-    self._font_button.connect("font-set", self._on_font_changed)
-    _sidebar_vbox.pack_start(self._font_button, False, False, 0)
-
-    _style_label = Gtk.Label(label="Style")
-    _style_label.set_halign(Gtk.Align.START)
-    _sidebar_vbox.pack_start(_style_label, False, False, 0)
-
-    _style_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=5)  # Bold, Italic, Underline row.
-    self._button_bold = Gtk.ToggleButton(label="B")
-    self._button_italic = Gtk.ToggleButton(label="I")
-    self._button_underline = Gtk.ToggleButton(label="U")
-
-    _style_definitions = [
-      (self._button_bold, self._tag_bold),
-      (self._button_italic, self._tag_italic),
-      (self._button_underline, self._tag_underline),
-    ]
-    for _button, _tag in _style_definitions:
-      _button.connect("toggled", self._on_style_toggled, _tag)
-      _style_box.pack_start(_button, True, True, 0)
-    _sidebar_vbox.pack_start(_style_box, False, False, 0)
-
-    _colour_label = Gtk.Label(label="Text Colour")
-    _colour_label.set_halign(Gtk.Align.START)
-    _sidebar_vbox.pack_start(_colour_label, False, False, 0)
-
-    self._colour_button = Gtk.ColorButton()  # Foreground text colour picker button.
-    self._colour_button.set_can_focus(False)
-    self._colour_button.connect("clicked", lambda _widget: self._save_selection_marks())
-    self._colour_button.connect("color-set", self._on_colour_changed)
-    _sidebar_vbox.pack_start(self._colour_button, False, False, 0)
-
-    _align_label = Gtk.Label(label="Alignment")
-    _align_label.set_halign(Gtk.Align.START)
-    _sidebar_vbox.pack_start(_align_label, False, False, 0)
-
-    _align_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=5)  # Paragraph justification buttons.
-    self._align_buttons = {
-      self._tag_left: Gtk.ToggleButton(label="Left"),
-      self._tag_center: Gtk.ToggleButton(label="Center"),
-      self._tag_right: Gtk.ToggleButton(label="Right"),
-      self._tag_justify: Gtk.ToggleButton(label="Justify"),
-    }
-    for _tag, _button in self._align_buttons.items():
-      _button.connect("toggled", self._on_align_toggled, _tag)
-      _align_box.pack_start(_button, True, True, 0)
-    _sidebar_vbox.pack_start(_align_box, False, False, 0)
-
-    return _sidebar_vbox
-
-
-  def _on_style_toggled(self, _button, _tag):
-    #  Apply or remove bold, italic, or underline tags when an sidebar style button is toggled.
-    if not self._updating_sidebar:
-      _bounds = self._textbuffer.get_selection_bounds()
-      if _bounds:
-        _start_iter, _end_iter = _bounds
-        if _button.get_active():
-          self._textbuffer.apply_tag(_tag, _start_iter, _end_iter)
-        else:
-          self._textbuffer.remove_tag(_tag, _start_iter, _end_iter)
-
-
-  def _on_align_toggled(self, _button, _tag):
-    #  Apply paragraph alignment when one of the sidebar alignment buttons is activated.
-    if not self._updating_sidebar and _button.get_active():
-      self._apply_alignment(_tag)
-      self._sync_sidebar_to_cursor()
-
-
-  def _on_cursor_moved(self, _buffer, _location, _mark):
-    #  Trigger sidebar synchronization whenever the insertion cursor moves.
-    if _mark == _buffer.get_insert():
-      self._sync_sidebar_to_cursor()
-
-
-  def _sync_sidebar_to_cursor(self):
-    #  Read text tags at the cursor position and update sidebar controls to match.
-    self._updating_sidebar = True  # Block signal handlers while updating widget states programmatically.
-    _cursor_iter = self._textbuffer.get_iter_at_mark(self._textbuffer.get_insert())
-    _probe_iter = _cursor_iter.copy()
-    if not _probe_iter.starts_line():
-      _probe_iter.backward_char()  # Sample formatting of the character immediately preceding the cursor.
-
-    self._button_bold.set_active(_probe_iter.has_tag(self._tag_bold))
-    self._button_italic.set_active(_probe_iter.has_tag(self._tag_italic))
-    self._button_underline.set_active(_probe_iter.has_tag(self._tag_underline))
-
-    _active_align = self._tag_left  # Default to left alignment when no explicit alignment tag is applied.
-    _align_found = False
-    for _tag in (self._tag_center, self._tag_right, self._tag_justify):
-      if not _align_found and _probe_iter.has_tag(_tag):
-        _active_align = _tag
-        _align_found = True
-    for _tag, _button in self._align_buttons.items():
-      _button.set_active(_tag == _active_align)  # Enforce radio-button exclusivity across alignment toggles.
-
-    _context_font = self._textview.get_pango_context().get_font_description()
-    _family = _context_font.get_family() or "Sans"
-    _points = (_context_font.get_size() / float(Pango.SCALE)) if _context_font.get_size() > 0 else 12.0
-    _rgba = Gdk.RGBA(0.0, 0.0, 0.0, 1.0)
-
-    # Override defaults with any character-specific font, size, or colour tags at cursor.
-    for _tag in _probe_iter.get_tags():
-      if _tag.get_property("family-set") and _tag.get_property("family"):
-        _family = _tag.get_property("family")
-      if _tag.get_property("size-set"):
-        _points = _tag.get_property("size") / float(Pango.SCALE)
-      if _tag.get_property("foreground-set"):
-        _rgba = _tag.get_property("foreground-rgba")
-
-    self._font_button.set_font(_family + " " + format(_points, "g"))
-    self._colour_button.set_rgba(_rgba)
-    self._updating_sidebar = False
-
-
   #
   #  Document loading, saving, and RTF serialization.
   #
 
-  def _on_new(self, _widget):
-    #  Reset the buffer and window title for a new blank document.
+  def _reset_document(self):
+    #  Unconditionally clear the text buffer, reset modified state, and restore the Untitled window title.
     self._textbuffer.set_text("")
+    self._textbuffer.set_modified(False)
     self._current_file = None
     self.set_title("Untitled - " + NAME)
 
+  def _on_new(self, _widget):
+    #  Confirm unsaved changes and reset the editor to a blank document.
+    if self._confirm_discard_changes():
+      self._reset_document()
+
 
   def _load_file(self, _filepath):
-    #  Read a file from disk and deserialize RTF, GTK buffer format, or plain UTF-8 text.
+    #  Read a file from disk and deserialize RTF markup or fall back to plain UTF-8 text.
     if not os.path.isfile(_filepath):
       _error("cannot open '" + _filepath + "': No such file")
     self._current_file = _filepath
     with open(self._current_file, "rb") as _file_handle:
       _raw_bytes = _file_handle.read()
-
     self._loading_file = True  # Suppress insert-text tag inheritance while populating buffer.
     try:
       self._textbuffer.set_text("")
-      if _filepath.lower().endswith(".rtf"):
+      if _filepath.lower().endswith(".rtf") or _raw_bytes.lstrip().startswith(b"{\\rtf"):
         self._deserialize_rtf(_raw_bytes.decode("utf-8", errors="replace"))  # Parse Rich Text Format markup.
-      elif _raw_bytes.startswith(b"GTKTEXTBUFFERCONTENTS-0001"):
-        _tagset_format = self._textbuffer.register_deserialize_tagset(None)  # Load serialized GtkTextBuffer.
-        self._textbuffer.deserialize_set_can_create_tags(_tagset_format, True)
-        self._textbuffer.deserialize(
-          self._textbuffer, _tagset_format, self._textbuffer.get_start_iter(), _raw_bytes
-        )
       else:
         self._textbuffer.set_text(_raw_bytes.decode("utf-8", errors="replace"))  # Fallback to plain UTF-8 text.
     finally:
       self._loading_file = False
 
+    self._textbuffer.set_modified(False)
     self.set_title(self._current_file + " - " + NAME)
-    self._sync_sidebar_to_cursor()
 
 
   def _on_open(self, _widget):
-    #  Display a file chooser dialog and load the selected document.
-    _dialog = Gtk.FileChooserDialog(
-      title="Open Document", parent=self, action=Gtk.FileChooserAction.OPEN
-    )
-    _dialog.add_buttons(Gtk.STOCK_CANCEL, Gtk.ResponseType.CANCEL, Gtk.STOCK_OPEN, Gtk.ResponseType.OK)
-    if _dialog.run() == Gtk.ResponseType.OK:
-      self._load_file(_dialog.get_filename())
-    _dialog.destroy()
+    #  Confirm unsaved changes, clear the current document, and prompt for a file to open.
+    if self._confirm_discard_changes():
+      self._reset_document()  # Clear the old document immediately so cancelling Open leaves a blank sheet.
+      _dialog = Gtk.FileChooserDialog(
+        title="Open Document", transient_for=self, action=Gtk.FileChooserAction.OPEN
+      )
+      _dialog.add_buttons(Gtk.STOCK_CANCEL, Gtk.ResponseType.CANCEL, Gtk.STOCK_OPEN, Gtk.ResponseType.OK)
+      if _dialog.run() == Gtk.ResponseType.OK:
+        self._load_file(_dialog.get_filename())
+      _dialog.destroy()
 
 
   def _on_save(self, _widget):
@@ -660,7 +676,7 @@ class _rtf_editor(Gtk.Window):
   def _on_save_as(self, _widget):
     #  Prompt for a destination filename and export the buffer as an RTF document.
     _dialog = Gtk.FileChooserDialog(
-      title="Save Document As", parent=self, action=Gtk.FileChooserAction.SAVE
+      title="Save Document As", transient_for=self, action=Gtk.FileChooserAction.SAVE
     )
     _dialog.set_do_overwrite_confirmation(True)
     _dialog.add_buttons(Gtk.STOCK_CANCEL, Gtk.ResponseType.CANCEL, Gtk.STOCK_SAVE, Gtk.ResponseType.OK)
@@ -685,11 +701,18 @@ class _rtf_editor(Gtk.Window):
     _dialog.destroy()
 
 
+  def _on_reload(self, _widget):
+    #  Reload the active file from disk, discarding unsaved edits.
+    if self._current_file and os.path.isfile(self._current_file):
+      self._load_file(self._current_file)
+
+
   def _write_rtf(self, _filepath):
-    #  Serialize the text buffer to RTF and write it to disk as UTF-8 bytes.
+    #  Serialize the text buffer to RTF, write it as UTF-8 bytes, and clear modified state.
     _rtf_text = self._serialize_rtf()
     with open(_filepath, "wb") as _file_handle:
       _file_handle.write(_rtf_text.encode("utf-8"))
+    self._textbuffer.set_modified(False)
     self.set_title(_filepath + " - " + NAME)
 
 
@@ -713,7 +736,6 @@ class _rtf_editor(Gtk.Window):
 
     while not _cursor_iter.equal(_end_iter):
       if _cursor_iter.starts_line():
-        # Emit paragraph reset and alignment control word at the start of each line.
         if _cursor_iter.has_tag(self._tag_center):
           _body_chunks.append("\\pard\\qc ")
         elif _cursor_iter.has_tag(self._tag_right):
@@ -728,12 +750,11 @@ class _rtf_editor(Gtk.Window):
         _char = _char.decode("utf-8", errors="replace")  # Decode multi-byte UTF-8 str to unicode scalar.
       if _char == "\n":
         _body_chunks.append("\\par\n")  # Convert newline into RTF paragraph break.
-      else:
+      elif _char != "\ufffc":
         _font_index = 0
         _font_half_points = _default_half_points
         _colour_index = 0
 
-        # Inspect character tags to resolve font table index, half-point size, and RGB colour index.
         for _tag in _cursor_iter.get_tags():
           if _tag not in _style_tag_set:
             if _tag.get_property("family-set"):
@@ -763,7 +784,6 @@ class _rtf_editor(Gtk.Window):
         _is_underline = _cursor_iter.has_tag(self._tag_underline)
         _new_state = (_font_index, _font_half_points, _colour_index, _is_bold, _is_italic, _is_underline)
 
-        # Emit RTF control words only when individual formatting attributes change.
         if _new_state != _current_state:
           _control_words = []
           if _font_index != _current_state[0]:
@@ -853,7 +873,7 @@ class _rtf_editor(Gtk.Window):
           _blue = self._extract_rtf_num(_entry_text, "\\blue")
           _colour_map[_colour_index] = Gdk.RGBA(_red / 255.0, _green / 255.0, _blue / 255.0, 1.0)
       _rtf_data = _rtf_data[:_colour_table_pos] + _rtf_data[_colour_table_end + 1:]  # Remove parsed colour table.
-    # Initialize mutable parser state dictionary.
+
     _state = {
       "bold": False,
       "italic": False,
@@ -863,7 +883,7 @@ class _rtf_editor(Gtk.Window):
       "rgba": None,
       "align": self._tag_left,
     }
-    _state_stack = []  # Stack for saving/restoring formatting state across { ... } groups.
+    _state_stack = []  # Stack for saving and restoring formatting state across { ... } groups.
     _offset = 0
     _total_length = len(_rtf_data)
 
@@ -885,8 +905,11 @@ class _rtf_editor(Gtk.Window):
           if _escape_char in ("\\", "{", "}"):
             self._insert_styled_char(_escape_char, _state, _font_cache, _colour_cache)  # Insert escaped literal.
             _offset += 1
-          elif _escape_char == "u" and _offset + 1 < _total_length and (_rtf_data[_offset + 1].isdigit() or _rtf_data[_offset + 1] == "-"):
-            # Decode \uN? Unicode character escape sequence (including negative 16-bit values) and skip '?'.
+          elif (
+            _escape_char == "u"
+            and _offset + 1 < _total_length
+            and (_rtf_data[_offset + 1].isdigit() or _rtf_data[_offset + 1] == "-")
+          ):
             _digit_end = _offset + 1
             if _rtf_data[_digit_end] == "-":
               _digit_end += 1
@@ -899,7 +922,6 @@ class _rtf_editor(Gtk.Window):
             self._insert_styled_char(_unicode_char, _state, _font_cache, _colour_cache)
             _offset = _digit_end + (1 if _digit_end < _total_length and _rtf_data[_digit_end] == "?" else 0)
           else:
-            # Scan alphabetic control word and optional signed numeric parameter.
             _word_end = _offset
             while _word_end < _total_length and _rtf_data[_word_end].isalpha():
               _word_end += 1
@@ -951,7 +973,6 @@ class _rtf_editor(Gtk.Window):
     elif _control_word == "pard":
       _state["align"] = self._tag_left  # Reset paragraph properties to default left alignment.
     elif _control_word == "plain":
-      # Reset character formatting properties to document defaults.
       _state["bold"] = False
       _state["italic"] = False
       _state["underline"] = False
@@ -959,7 +980,6 @@ class _rtf_editor(Gtk.Window):
       _state["size"] = _default_points
       _state["rgba"] = None
     elif _control_word == "par":
-      # Emit newline carrying paragraph alignment without bleeding character styles.
       _paragraph_state = dict(_state)
       _paragraph_state["bold"] = False
       _paragraph_state["italic"] = False
@@ -974,8 +994,8 @@ class _rtf_editor(Gtk.Window):
     _insert_end = self._textbuffer.get_end_iter()
     _char_offset = _insert_end.get_offset()
     self._textbuffer.insert(_insert_end, _char)
-    _start_iter = self._textbuffer.get_iter_at_offset(_char_offset)  # Iterator at start of inserted character.
-    _end_iter = self._textbuffer.get_end_iter()  # Iterator immediately after inserted character.
+    _start_iter = self._textbuffer.get_iter_at_offset(_char_offset)
+    _end_iter = self._textbuffer.get_end_iter()
 
     _font_family = _state["font"]
     _font_points = _state["size"]
@@ -1034,58 +1054,22 @@ class _rtf_editor(Gtk.Window):
     return _result
 
 
-  def _apply_font_string(self, _font_string):
-    #  Parse a font description string and apply its family and point size to the selected text.
-    _bounds = self._restore_selection_marks()
-    if _font_string and _bounds:
-      _font_desc = Pango.FontDescription.from_string(_font_string)
-      self._apply_font_desc(_font_desc)
-
-
-  def _apply_font_desc(self, _font_desc):
-    #  Apply a Pango.FontDescription object to the active text selection.
-    _bounds = self._restore_selection_marks()
-    if _font_desc and _bounds:
-      _family = _font_desc.get_family() or "Sans"
-      _points = (_font_desc.get_size() / float(Pango.SCALE)) if _font_desc.get_size() > 0 else 12.0
-      _start_iter, _end_iter = _bounds
-
-      # Walk the selection to remove conflicting font family or point-size tags.
-      _probe_iter = _start_iter.copy()
-      while _probe_iter.compare(_end_iter) < 0:
-        for _old_tag in _probe_iter.get_tags():
-          if _old_tag.get_property("family-set") or _old_tag.get_property("size-set"):
-            self._textbuffer.remove_tag(_old_tag, _start_iter, _end_iter)
-        _probe_iter.forward_char()
-
-      _font_tag = self._make_font_tag(_family, _points)
-      self._textbuffer.apply_tag(_font_tag, _start_iter, _end_iter)
-      self._raise_style_tags()  # Keep bold/italic/underline priority above newly created font tag.
-
-
-  def _apply_colour_rgba(self, _rgba):
-    #  Apply a Gdk.RGBA foreground colour tag across the currently selected text.
-    _bounds = self._restore_selection_marks()
-    if _rgba and _bounds:
-      _start_iter, _end_iter = _bounds
-
-      # Walk the selection to strip any existing foreground colour tags.
-      _probe_iter = _start_iter.copy()
-      while _probe_iter.compare(_end_iter) < 0:
-        for _old_tag in _probe_iter.get_tags():
-          if _old_tag.get_property("foreground-set"):
-            self._textbuffer.remove_tag(_old_tag, _start_iter, _end_iter)
-        _probe_iter.forward_char()
-
-      _colour_tag = self._textbuffer.create_tag(None, foreground_rgba=_rgba)
-      self._textbuffer.apply_tag(_colour_tag, _start_iter, _end_iter)
+  def _get_cursor_probe(self):
+    #  Return a text iterator positioned at the selection start or immediately before the cursor.
+    _bounds = self._textbuffer.get_selection_bounds()
+    if _bounds:
+      _result = _bounds[0].copy()
+    else:
+      _result = self._textbuffer.get_iter_at_mark(self._textbuffer.get_insert())
+      if not _result.starts_line():
+        _result.backward_char()  # Sample character immediately preceding the cursor.
+    return _result
 
 
   def _apply_alignment(self, _tag):
     #  Apply an alignment tag across the selected range or the entire current line.
     _bounds = self._textbuffer.get_selection_bounds()
     if not _bounds:
-      # Expand range to cover the full current line when no text is selected.
       _insert_iter = self._textbuffer.get_iter_at_mark(self._textbuffer.get_insert())
       _start_iter = _insert_iter.copy()
       _start_iter.set_line_offset(0)
@@ -1160,14 +1144,25 @@ class _rtf_editor(Gtk.Window):
         _result = int(_text[_digit_start:_digit_end])
     return _result
 
+
 #
 #  Main program entry point.
 #
 
+def _on_signal(_signal_number):
+  #  Handle POSIX termination signals cleanly by exiting the GTK main loop.
+  if _signal_number == signal.SIGINT:
+    sys.stdout.write("\n")
+    sys.stdout.flush()
+  Gtk.main_quit()
+  _result = GLib.SOURCE_REMOVE
+  return _result
+
+
 def _main():
   #  Parse command-line arguments inline, instantiate the editor window, and run the GTK main loop.
   _initial_file = None
-  _arg_count = 1  # Skip argv[0] program name.
+  _arg_count = 1  # Skip argv program name.
   while _arg_count < len(sys.argv):
     _argument = sys.argv[_arg_count]
     if _argument in ("-h", "--help"):
@@ -1186,10 +1181,11 @@ def _main():
 
   _editor_window = _rtf_editor(_initial_file)
   _editor_window.connect("destroy", Gtk.main_quit)  # Terminate GTK event loop when window closes.
+  GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGINT, _on_signal, signal.SIGINT)
+  GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGTERM, _on_signal, signal.SIGTERM)
   _editor_window.show_all()
   Gtk.main()
 
 
 if __name__ == "__main__":
   _main()
-
