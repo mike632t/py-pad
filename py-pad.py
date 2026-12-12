@@ -26,9 +26,11 @@
 #              0.3   - Improved compatibility added support for hex escapes
 #                      and tabs as well as skipping metadata groups - MT
 #                    - Fixed typos in version checking - MT
-
+#  11 Dec 26   0.3   - Added formatting toolbar - MT
 #
-#  To Do:            - Format toolbar.
+#
+#  To Do:            -
+#
 
 import os, sys, signal
 import gi
@@ -105,6 +107,9 @@ class _rtf_editor(Gtk.Window):
     _toolbar = self._create_toolbar()  # Build quick-action toolbar.
     _main_vbox.pack_start(_toolbar, False, False, 0)
 
+    _format_toolbar_slot = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)  # Reserve top slot.
+    _main_vbox.pack_start(_format_toolbar_slot, False, False, 0)
+
     _scrolled_window = Gtk.ScrolledWindow()  # Provide scrollbars when sheet exceeds viewport.
     _scrolled_window.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
     _scrolled_window.set_propagate_natural_width(False)  # Allow window to shrink narrower than PAGE_WIDTH.
@@ -129,8 +134,20 @@ class _rtf_editor(Gtk.Window):
     _canvas_backdrop.pack_start(self._textview, True, True, 0)
 
     self._setup_text_tags()  # Create reusable Pango and GTK formatting tags.
+    _format_toolbar = self._create_format_toolbar()  # Build WordPad-style font and size toolbar.
+    _format_toolbar_slot.pack_start(_format_toolbar, False, False, 0)
+
+    self._textbuffer.connect("insert-text", self._on_before_insert_text)
     self._textbuffer.connect_after("insert-text", self._on_insert_text)
     self._textbuffer.connect("apply-tag", self._on_buffer_tag_changed)
+
+    self._syncing_toolbar = False  # Guard flag to prevent feedback loops during toolbar sync.
+    self._pending_style_tags = {}  # Map character style tags to True/False for empty-cursor typing.
+    self._pending_font_family = None  # Queued font family name for empty-cursor typing.
+    self._pending_font_points = None  # Queued font size in points for empty-cursor typing.
+    self._pending_rgba = None  # Queued Gdk.RGBA foreground colour for empty-cursor typing.
+    self._inserting_text = False  # Guard flag so insert-text caret advances keep pending overrides.
+    self._textbuffer.connect_after("mark-set", self._on_buffer_mark_set)
     self._textbuffer.connect("remove-tag", self._on_buffer_tag_changed)
     self.connect("delete-event", self._on_delete_event)
     self._textview.grab_focus()  # Place initial keyboard focus on the document sheet instead of the toolbar.
@@ -200,6 +217,63 @@ class _rtf_editor(Gtk.Window):
     )
 
 
+  def _on_before_insert_text(self, _buffer, _location, _text, _byte_length):
+    #  Flag active text insertion so mark-set preserves pending empty-cursor style overrides.
+    self._inserting_text = True
+
+
+  def _on_insert_text(self, _buffer, _location, _text, _byte_length):
+    #  Propagate preceding formatting tags and apply any pending empty-cursor overrides.
+    try:
+      if not self._loading_file and len(_text) > 0:
+        _char_length = len(_text)
+        _end_iter = _location.copy()
+        _start_iter = _location.copy()
+        _start_iter.backward_chars(_char_length)
+
+        _default_family, _default_points = self._get_default_font_info()
+        _inherited_family = _default_family
+        _inherited_points = _default_points
+
+        _probe_iter = _start_iter.copy()
+        if _probe_iter.get_offset() > 0:
+          _probe_iter.backward_char()  # Sample character immediately preceding newly typed text.
+          for _tag in _probe_iter.get_tags():
+            if _tag != self._tag_highlight:
+              _buffer.apply_tag(_tag, _start_iter, _end_iter)
+              if _tag.get_property("family-set") and _tag.get_property("family"):
+                _inherited_family = _tag.get_property("family")
+              if _tag.get_property("size-set"):
+                _inherited_points = _tag.get_property("size") / float(Pango.SCALE)
+
+        if self._pending_font_family is not None or self._pending_font_points is not None:
+          _target_family = self._pending_font_family if self._pending_font_family is not None else _inherited_family
+          _target_points = self._pending_font_points if self._pending_font_points is not None else _inherited_points
+          for _old_tag in _start_iter.get_tags():
+            if _old_tag.get_property("family-set") or _old_tag.get_property("size-set"):
+              _buffer.remove_tag(_old_tag, _start_iter, _end_iter)  # Replace inherited font tag.
+          _font_tag = self._make_font_tag(_target_family, _target_points)
+          _buffer.apply_tag(_font_tag, _start_iter, _end_iter)
+
+        if self._pending_rgba is not None:
+          for _old_tag in _start_iter.get_tags():
+            if _old_tag.get_property("foreground-set"):
+              _buffer.remove_tag(_old_tag, _start_iter, _end_iter)  # Replace inherited colour tag.
+          _colour_tag = _buffer.create_tag(None, foreground_rgba=self._pending_rgba)
+          _buffer.apply_tag(_colour_tag, _start_iter, _end_iter)
+
+        for _style_tag, _should_apply in self._pending_style_tags.items():
+          if _should_apply:
+            _buffer.apply_tag(_style_tag, _start_iter, _end_iter)
+          else:
+            _buffer.remove_tag(_style_tag, _start_iter, _end_iter)
+
+        if self._pending_style_tags or self._pending_font_family is not None or self._pending_font_points is not None:
+          self._raise_style_tags()  # Keep bold, italic, and underline priority above font tags.
+    finally:
+      self._inserting_text = False
+
+
   def _on_buffer_tag_changed(self, _buffer, _tag, _start_iter, _end_iter):
     #  Mark the document buffer as modified when user-facing formatting tags change.
     if _tag != self._tag_highlight and not self._loading_file and not self._dialog_open:
@@ -224,22 +298,6 @@ class _rtf_editor(Gtk.Window):
       self._textbuffer.remove_tag(self._tag_highlight, _start_all, _end_all)
     _result = False
     return _result
-
-
-  def _on_insert_text(self, _buffer, _location, _text, _byte_length):
-    #  Propagate formatting tags from the preceding character onto newly typed text.
-    if not self._loading_file and len(_text) > 0:
-      _char_length = len(_text)
-      _end_iter = _location.copy()
-      _start_iter = _location.copy()
-      _start_iter.backward_chars(_char_length)
-
-      _probe_iter = _start_iter.copy()
-      if _probe_iter.get_offset() > 0:
-        _probe_iter.backward_char()  # Sample character immediately preceding newly typed text.
-        for _tag in _probe_iter.get_tags():
-          if _tag != self._tag_highlight:
-            _buffer.apply_tag(_tag, _start_iter, _end_iter)
 
 
   def _confirm_discard_changes(self):
@@ -372,7 +430,6 @@ class _rtf_editor(Gtk.Window):
       ("Paste", "edit-paste", self._on_paste),
       ("Copy", "edit-copy", self._on_copy),
       (" ", None, None),
-      ("Colour", "gtk-select-color", self._on_toolbar_color),
       ("Find", "edit-find", self._on_find_dialog),
     ]
 
@@ -392,6 +449,309 @@ class _rtf_editor(Gtk.Window):
 
     _result = _toolbar
     return _result
+
+
+  def _create_format_toolbar(self):
+    #  Construct the secondary formatting toolbar with Font, Size, Style, Colour, and Alignment controls.
+    _toolbar = Gtk.Toolbar()
+    _toolbar.set_style(Gtk.ToolbarStyle.ICONS)
+
+    self._font_combo = Gtk.ComboBoxText()  # Font family selector dropdown.
+    self._font_combo.set_tooltip_text("Font")
+    _pango_context = self._textview.get_pango_context()
+    self._font_families = sorted([
+      _family.get_name() for _family in _pango_context.list_families()
+      if not _family.get_name().startswith("MathJax_")
+    ])
+    for _name in self._font_families:
+      self._font_combo.append_text(_name)
+
+    _default_family, _default_points = self._get_default_font_info()
+    if _default_family in self._font_families:
+      self._font_combo.set_active(self._font_families.index(_default_family))
+    self._font_combo.connect("changed", self._on_font_combo_changed)
+
+    _font_tool_item = Gtk.ToolItem()
+    _font_tool_item.add(self._font_combo)
+    _toolbar.insert(_font_tool_item, -1)
+
+    _spacer_font = Gtk.SeparatorToolItem()
+    _spacer_font.set_draw(False)  # Insert small gap between font family and font size dropdowns.
+    _toolbar.insert(_spacer_font, -1)
+
+    self._size_combo = Gtk.ComboBoxText.new_with_entry()  # Editable point-size dropdown.
+    self._size_combo.set_tooltip_text("Font Size")
+    _size_entry = self._size_combo.get_child()
+    _size_entry.set_width_chars(4)  # Keep size box compact like classic WordPad.
+    _size_entry.connect("activate", self._on_size_entry_activate)
+
+    _standard_sizes = (8, 9, 10, 11, 12, 14, 16, 18, 20, 22, 24, 26, 28, 36, 48, 72)
+    for _size_val in _standard_sizes:
+      self._size_combo.append_text(format(_size_val, "d"))
+    _size_entry.set_text(format(int(round(_default_points)), "d"))
+    self._size_combo.connect("changed", self._on_size_combo_changed)
+
+    _size_tool_item = Gtk.ToolItem()
+    _size_tool_item.add(self._size_combo)
+    _toolbar.insert(_size_tool_item, -1)
+
+    _toolbar.insert(Gtk.SeparatorToolItem(), -1)  # Divider before Bold, Italic, Underline, and Colour.
+
+    self._btn_bold = Gtk.ToggleToolButton()
+    self._btn_bold.set_icon_name("format-text-bold")
+    self._btn_bold.set_tooltip_text("Bold")
+    self._btn_bold.connect("toggled", self._on_toggle_bold)
+    _toolbar.insert(self._btn_bold, -1)
+
+    self._btn_italic = Gtk.ToggleToolButton()
+    self._btn_italic.set_icon_name("format-text-italic")
+    self._btn_italic.set_tooltip_text("Italic")
+    self._btn_italic.connect("toggled", self._on_toggle_italic)
+    _toolbar.insert(self._btn_italic, -1)
+
+    self._btn_underline = Gtk.ToggleToolButton()
+    self._btn_underline.set_icon_name("format-text-underline")
+    self._btn_underline.set_tooltip_text("Underline")
+    self._btn_underline.connect("toggled", self._on_toggle_underline)
+    _toolbar.insert(self._btn_underline, -1)
+
+    _btn_colour = Gtk.ToolButton()
+    _btn_colour.set_icon_name("gtk-select-color")
+    _btn_colour.set_tooltip_text("Colour")
+    _btn_colour.connect("clicked", self._on_toolbar_color)
+    _toolbar.insert(_btn_colour, -1)
+
+    _toolbar.insert(Gtk.SeparatorToolItem(), -1)  # Divider before paragraph alignment toggle buttons.
+
+    self._btn_align_left = Gtk.ToggleToolButton()
+    self._btn_align_left.set_icon_name("format-justify-left")
+    self._btn_align_left.set_tooltip_text("Align Left")
+    self._btn_align_left.set_active(True)
+    self._btn_align_left.connect("toggled", self._on_toggle_align, self._tag_left)
+    _toolbar.insert(self._btn_align_left, -1)
+
+    self._btn_align_center = Gtk.ToggleToolButton()
+    self._btn_align_center.set_icon_name("format-justify-center")
+    self._btn_align_center.set_tooltip_text("Centre")
+    self._btn_align_center.connect("toggled", self._on_toggle_align, self._tag_center)
+    _toolbar.insert(self._btn_align_center, -1)
+
+    self._btn_align_right = Gtk.ToggleToolButton()
+    self._btn_align_right.set_icon_name("format-justify-right")
+    self._btn_align_right.set_tooltip_text("Align Right")
+    self._btn_align_right.connect("toggled", self._on_toggle_align, self._tag_right)
+    _toolbar.insert(self._btn_align_right, -1)
+
+    _result = _toolbar
+    return _result
+
+
+  def _sync_format_toolbar(self):
+    #  Update all format toolbar dropdowns and toggle buttons to reflect formatting at the cursor.
+    self._syncing_toolbar = True
+    try:
+      _default_family, _default_points = self._get_default_font_info()
+      _family = _default_family
+      _points = _default_points
+
+      _probe_iter = self._get_cursor_probe()
+      for _tag in _probe_iter.get_tags():
+        if _tag.get_property("family-set") and _tag.get_property("family"):
+          _family = _tag.get_property("family")
+        if _tag.get_property("size-set"):
+          _points = _tag.get_property("size") / float(Pango.SCALE)
+
+      if _family in self._font_families:
+        self._font_combo.set_active(self._font_families.index(_family))
+      else:
+        self._font_combo.set_active(-1)
+
+      _size_entry = self._size_combo.get_child()
+      _size_entry.set_text(format(_points, "g"))
+
+      self._btn_bold.set_active(_probe_iter.has_tag(self._tag_bold))
+      self._btn_italic.set_active(_probe_iter.has_tag(self._tag_italic))
+      self._btn_underline.set_active(_probe_iter.has_tag(self._tag_underline))
+
+      self._btn_align_left.set_active(
+        not _probe_iter.has_tag(self._tag_center) and not _probe_iter.has_tag(self._tag_right)
+      )
+      self._btn_align_center.set_active(_probe_iter.has_tag(self._tag_center))
+      self._btn_align_right.set_active(_probe_iter.has_tag(self._tag_right))
+    finally:
+      self._syncing_toolbar = False
+
+
+  def _apply_style_toggle(self, _tag, _is_active):
+    #  Apply a character style tag to the selection, or queue it for empty-cursor typing.
+    _bounds = self._textbuffer.get_selection_bounds()
+    if _bounds:
+      _start_iter, _end_iter = _bounds
+      if _is_active:
+        self._textbuffer.apply_tag(_tag, _start_iter, _end_iter)
+      else:
+        self._textbuffer.remove_tag(_tag, _start_iter, _end_iter)
+      self._raise_style_tags()  # Keep bold, italic, and underline priority above font tags.
+    else:
+      self._pending_style_tags[_tag] = _is_active  # Queue style override for next typed characters.
+
+
+  def _on_toggle_bold(self, _button):
+    #  Toggle bold weight on the selected text when the Bold toolbar button is clicked.
+    if not self._syncing_toolbar:
+      self._apply_style_toggle(self._tag_bold, _button.get_active())
+      self._textview.grab_focus()
+
+
+  def _on_toggle_italic(self, _button):
+    #  Toggle italic slant on the selected text when the Italic toolbar button is clicked.
+    if not self._syncing_toolbar:
+      self._apply_style_toggle(self._tag_italic, _button.get_active())
+      self._textview.grab_focus()
+
+
+  def _on_toggle_underline(self, _button):
+    #  Toggle single underline on the selected text when the Underline toolbar button is clicked.
+    if not self._syncing_toolbar:
+      self._apply_style_toggle(self._tag_underline, _button.get_active())
+      self._textview.grab_focus()
+
+
+  def _on_toggle_align(self, _button, _align_tag):
+    #  Set paragraph justification and enforce radio-like mutual exclusion across alignment buttons.
+    if not self._syncing_toolbar:
+      if _button.get_active():
+        self._apply_alignment(_align_tag)
+        self._sync_format_toolbar()  # Update active state across Left, Centre, and Right buttons.
+      else:
+        self._sync_format_toolbar()  # Prevent unchecking the currently active alignment button.
+      self._textview.grab_focus()
+
+
+  def _on_font_combo_changed(self, _widget):
+    #  Apply the newly selected font family from the toolbar dropdown to the active selection.
+    if not self._syncing_toolbar:
+      _family = self._font_combo.get_active_text()
+      if _family:
+        self._current_font_desc.set_family(_family)
+        self._apply_font_family(_family)
+      self._textview.grab_focus()
+
+
+  def _on_size_combo_changed(self, _widget):
+    #  Apply a point size picked from the dropdown list (ignoring intermediate typing).
+    if not self._syncing_toolbar and self._size_combo.get_active() != -1:
+      _size_text = self._size_combo.get_active_text()
+      if _size_text and _size_text.isdigit():
+        _points = float(int(_size_text))
+        if _points > 0:
+          self._current_font_desc.set_size(int(round(_points * Pango.SCALE)))
+          self._apply_font_size(_points)
+      self._textview.grab_focus()
+
+
+  def _on_size_entry_activate(self, _entry):
+    #  Apply a custom point size typed directly into the size entry box when Enter is pressed.
+    if not self._syncing_toolbar:
+      _raw_text = _entry.get_text().strip()
+      if _raw_text.replace(".", "", 1).isdigit():
+        _points = float(_raw_text)
+        if 1.0 <= _points <= 500.0:
+          self._current_font_desc.set_size(int(round(_points * Pango.SCALE)))
+          self._apply_font_size(_points)
+      self._textview.grab_focus()
+
+
+  def _apply_font_family(self, _new_family):
+    #  Apply _new_family across the selected range while preserving existing point sizes.
+    _bounds = self._textbuffer.get_selection_bounds()
+    if _bounds:
+      _start_iter, _end_iter = _bounds
+      _default_family, _default_points = self._get_default_font_info()
+      _run_start = _start_iter.copy()
+      _scan_iter = _start_iter.copy()
+
+      while _scan_iter.compare(_end_iter) < 0:
+        _char_points = _default_points
+        for _tag in _scan_iter.get_tags():
+          if _tag.get_property("size-set"):
+            _char_points = _tag.get_property("size") / float(Pango.SCALE)
+        _next_iter = _scan_iter.copy()
+        _next_iter.forward_char()
+
+        _next_points = _default_points
+        if _next_iter.compare(_end_iter) < 0:
+          for _tag in _next_iter.get_tags():
+            if _tag.get_property("size-set"):
+              _next_points = _tag.get_property("size") / float(Pango.SCALE)
+
+        if _next_iter.compare(_end_iter) >= 0 or abs(_next_points - _char_points) > 0.01:
+          _rem_iter = _run_start.copy()
+          while _rem_iter.compare(_next_iter) < 0:
+            for _old_tag in _rem_iter.get_tags():
+              if _old_tag.get_property("family-set") or _old_tag.get_property("size-set"):
+                self._textbuffer.remove_tag(_old_tag, _run_start, _next_iter)
+            _rem_iter.forward_char()
+          _font_tag = self._make_font_tag(_new_family, _char_points)
+          self._textbuffer.apply_tag(_font_tag, _run_start, _next_iter)
+          _run_start = _next_iter.copy()
+        _scan_iter = _next_iter
+
+      self._raise_style_tags()  # Keep bold, italic, and underline priority above font tags.
+    else:
+      self._pending_font_family = _new_family  # Queue font family for next typed characters.
+
+
+  def _apply_font_size(self, _new_points):
+    #  Apply _new_points across the selected range while preserving existing font families.
+    _bounds = self._textbuffer.get_selection_bounds()
+    if _bounds:
+      _start_iter, _end_iter = _bounds
+      _default_family, _default_points = self._get_default_font_info()
+      _run_start = _start_iter.copy()
+      _scan_iter = _start_iter.copy()
+
+      while _scan_iter.compare(_end_iter) < 0:
+        _char_family = _default_family
+        for _tag in _scan_iter.get_tags():
+          if _tag.get_property("family-set") and _tag.get_property("family"):
+            _char_family = _tag.get_property("family")
+        _next_iter = _scan_iter.copy()
+        _next_iter.forward_char()
+
+        _next_family = _default_family
+        if _next_iter.compare(_end_iter) < 0:
+          for _tag in _next_iter.get_tags():
+            if _tag.get_property("family-set") and _tag.get_property("family"):
+              _next_family = _tag.get_property("family")
+
+        if _next_iter.compare(_end_iter) >= 0 or _next_family != _char_family:
+          _rem_iter = _run_start.copy()
+          while _rem_iter.compare(_next_iter) < 0:
+            for _old_tag in _rem_iter.get_tags():
+              if _old_tag.get_property("family-set") or _old_tag.get_property("size-set"):
+                self._textbuffer.remove_tag(_old_tag, _run_start, _next_iter)
+            _rem_iter.forward_char()
+          _font_tag = self._make_font_tag(_char_family, _new_points)
+          self._textbuffer.apply_tag(_font_tag, _run_start, _next_iter)
+          _run_start = _next_iter.copy()
+        _scan_iter = _next_iter
+
+      self._raise_style_tags()  # Keep bold, italic, and underline priority above font tags.
+    else:
+      self._pending_font_points = _new_points  # Queue point size for next typed characters.
+
+
+
+  def _on_buffer_mark_set(self, _buffer, _location, _mark):
+    #  Synchronize the format toolbar dropdowns and buttons whenever the insertion cursor moves.
+    if _mark == _buffer.get_insert() and not self._loading_file:
+      if not self._inserting_text:
+        self._pending_style_tags.clear()  # Discard pending style overrides on manual caret move.
+        self._pending_font_family = None  # Discard pending font family on manual caret move.
+        self._pending_font_points = None  # Discard pending font size on manual caret move.
+        self._pending_rgba = None  # Discard pending text colour on manual caret move.
+      self._sync_format_toolbar()
 
 
   def _on_format_menu_select(self, _widget):
@@ -576,17 +936,20 @@ class _rtf_editor(Gtk.Window):
     self._dialog_open = False
 
     _bounds = self._restore_selection_marks()
-    if _new_rgba and _bounds:
+    if _new_rgba:
       self._current_rgba = _new_rgba
-      _start_iter, _end_iter = _bounds
-      _scan_iter = _start_iter.copy()
-      while _scan_iter.compare(_end_iter) < 0:
-        for _old_tag in _scan_iter.get_tags():
-          if _old_tag.get_property("foreground-set"):
-            self._textbuffer.remove_tag(_old_tag, _start_iter, _end_iter)
-        _scan_iter.forward_char()
-      _colour_tag = self._textbuffer.create_tag(None, foreground_rgba=_new_rgba)
-      self._textbuffer.apply_tag(_colour_tag, _start_iter, _end_iter)
+      if _bounds:
+        _start_iter, _end_iter = _bounds
+        _scan_iter = _start_iter.copy()
+        while _scan_iter.compare(_end_iter) < 0:
+          for _old_tag in _scan_iter.get_tags():
+            if _old_tag.get_property("foreground-set"):
+              self._textbuffer.remove_tag(_old_tag, _start_iter, _end_iter)
+          _scan_iter.forward_char()
+        _colour_tag = self._textbuffer.create_tag(None, foreground_rgba=_new_rgba)
+        self._textbuffer.apply_tag(_colour_tag, _start_iter, _end_iter)
+      else:
+        self._pending_rgba = _new_rgba  # Queue text colour for next typed characters.
     self._textview.grab_focus()
 
 
@@ -831,139 +1194,134 @@ class _rtf_editor(Gtk.Window):
     _result = "{\\rtf1\\ansi\\deff0\n" + "".join(_font_table) + "".join(_colour_table) + "".join(_body_chunks) + "}\n"
     return _result
 
-
-  def _deserialize_rtf(self, _rtf_data):
-    #  Parse an RTF document string and populate the text buffer with formatted text.
-    _default_family, _default_points = self._get_default_font_info()
-    _font_map = {0: _default_family}  # Map RTF \fN indices to font family names.
-    _colour_map = {0: None}  # Map RTF \cfN indices to Gdk.RGBA instances.
-    _font_cache = {}  # Cache created font tags by (family, size) key.
-    _colour_cache = {}  # Cache created colour tags by (red, green, blue) key.
-
-    _font_table_pos = _rtf_data.find("{\\fonttbl")  # Locate and parse RTF font table.
-    if _font_table_pos != -1:
-      _font_table_end = self._find_group_end(_rtf_data, _font_table_pos)
-      _font_table_body = _rtf_data[_font_table_pos + 9:_font_table_end]
-      _scan_index = 0
-      while _scan_index < len(_font_table_body):
-        if _font_table_body[_scan_index] == "{":
-          _group_end = self._find_group_end(_font_table_body, _scan_index)
-          _entry_text = _font_table_body[_scan_index + 1:_group_end]
-          _font_tag_pos = _entry_text.find("\\f")
-          if _font_tag_pos != -1:
-            _digit_end = _font_tag_pos + 2
-            while _digit_end < len(_entry_text) and _entry_text[_digit_end].isdigit():
-              _digit_end += 1
-            if _digit_end > _font_tag_pos + 2:
-              _font_number = int(_entry_text[_font_tag_pos + 2:_digit_end])
-              _semicolon_pos = _entry_text.find(";", _digit_end)
-              _raw_name = _entry_text[_digit_end:_semicolon_pos] if _semicolon_pos != -1 else _entry_text[_digit_end:]
-              _name_tokens = _raw_name.split()
-              _family_words = [_word for _word in _name_tokens if not _word.startswith("\\")]  # Strip \fnil flags.
-              if _family_words:
-                _font_map[_font_number] = " ".join(_family_words)
-          _scan_index = _group_end + 1
-        else:
-          _scan_index += 1
-      _rtf_data = _rtf_data[:_font_table_pos] + _rtf_data[_font_table_end + 1:]  # Remove parsed font table.
-
-    _colour_table_pos = _rtf_data.find("{\\colortbl")  # Locate and parse RTF colour table.
-    if _colour_table_pos != -1:
-      _colour_table_end = self._find_group_end(_rtf_data, _colour_table_pos)
-      _colour_table_body = _rtf_data[_colour_table_pos + 10:_colour_table_end]
-      _colour_entries = _colour_table_body.split(";")
-      for _colour_index, _entry_text in enumerate(_colour_entries):
-        if "\\red" in _entry_text:
-          _red = self._extract_rtf_num(_entry_text, "\\red")
-          _green = self._extract_rtf_num(_entry_text, "\\green")
-          _blue = self._extract_rtf_num(_entry_text, "\\blue")
-          _colour_map[_colour_index] = Gdk.RGBA(_red / 255.0, _green / 255.0, _blue / 255.0, 1.0)
-      _rtf_data = _rtf_data[:_colour_table_pos] + _rtf_data[_colour_table_end + 1:]  # Remove parsed colour table.
-
-    for _skip_prefix in ("{\\*", "{\\info", "{\\stylesheet", "{\\generator"):
-      _skip_pos = _rtf_data.find(_skip_prefix)
-      while _skip_pos != -1:
-        _skip_end = self._find_group_end(_rtf_data, _skip_pos)
-        _rtf_data = _rtf_data[:_skip_pos] + _rtf_data[_skip_end + 1:]  # Strip non-body destination groups.
-        _skip_pos = _rtf_data.find(_skip_prefix)
-
-    _state = {
-      "bold": False,
-      "italic": False,
-      "underline": False,
-      "font": _font_map.get(0, _default_family),
-      "size": _default_points,
-      "rgba": None,
-      "align": self._tag_left,
-    }
-    _state_stack = []  # Stack for saving and restoring formatting state across { ... } groups.
-    _offset = 0
+  def _read_rtf_destination(self, _rtf_data, _offset):
+    #  Read the destination control symbol or keyword immediately following an opening brace and backslash.
     _total_length = len(_rtf_data)
+    _dest_name = ""
+    _end_offset = _offset
+    if _offset < _total_length:
+      if _rtf_data[_offset] == "*":
+        _dest_name = "*"  # Identify ignorable extension destination marker (\*).
+        _end_offset = _offset + 1
+      else:
+        while _end_offset < _total_length and _rtf_data[_end_offset].isalpha():
+          _end_offset += 1  # Scan ASCII letters of the destination control word.
+        _dest_name = _rtf_data[_offset:_end_offset]
+      if _end_offset < _total_length and _rtf_data[_end_offset] == " ":
+        _end_offset += 1  # Consume optional trailing space delimiter after destination keyword.
+    _result = (_dest_name, _end_offset)
+    return _result
 
-    while _offset < _total_length:
+  def _parse_font_table(self, _rtf_data, _offset, _font_map):
+    #  Consume an RTF \fonttbl group from _offset to its closing brace and populate _font_map.
+    _total_length = len(_rtf_data)
+    _depth = 1  # Start at depth 1 because caller already consumed the opening brace of \fonttbl.
+    _entry_chunks = []  # Accumulate characters belonging to the active font family name.
+    _current_font_num = None
+    _in_entry_group = False  # Distinguish grouped {\f0 Arial;} entries from flat \f0 Arial; entries.
+
+    while _offset < _total_length and _depth > 0:
       _char = _rtf_data[_offset]
-      if _char == "{":
-        _state_stack.append(dict(_state))  # Push current formatting state onto group stack.
+      if _char == "\\":
+        _offset += 1
+        if _offset < _total_length and _rtf_data[_offset] == "f":
+          _digit_end = _offset + 1
+          while _digit_end < _total_length and _rtf_data[_digit_end].isdigit():
+            _digit_end += 1
+          if _digit_end > _offset + 1:
+            _current_font_num = int(_rtf_data[_offset + 1:_digit_end])  # Capture \fN slot index.
+            _offset = _digit_end
+          else:
+            _offset += 1
+        else:
+          while _offset < _total_length and (_rtf_data[_offset].isalnum() or _rtf_data[_offset] == "-"):
+            _offset += 1  # Skip font metadata control words such as \fnil, \fswiss, or \fcharset0.
+          if _offset < _total_length and _rtf_data[_offset] == " ":
+            _offset += 1  # Consume delimiter space separating metadata control word from font name.
+      elif _char == "{":
+        _depth += 1
+        if _depth == 2:
+          _in_entry_group = True  # Enter nested per-font sub-group.
+          _entry_chunks = []
+          _current_font_num = None
         _offset += 1
       elif _char == "}":
-        if _state_stack:
-          _state = _state_stack.pop()  # Restore enclosing formatting state on group exit.
+        if _depth == 2 and _in_entry_group:
+          _family_name = "".join(_entry_chunks).replace(";", "").strip()
+          if _current_font_num is not None and _family_name:
+            _font_map[_current_font_num] = _family_name  # Record grouped font entry on sub-group close.
+          _in_entry_group = False
+        _depth -= 1
         _offset += 1
-      elif _char in ("\r", "\n"):
-        _offset += 1  # Ignore literal line breaks outside explicit \par control words.
+      elif _char == ";":
+        if _depth == 1 and _current_font_num is not None:
+          _family_name = "".join(_entry_chunks).strip()
+          if _family_name:
+            _font_map[_current_font_num] = _family_name  # Record flat font entry terminated by semicolon.
+          _entry_chunks = []
+          _current_font_num = None
+        _offset += 1
+      elif _char not in ("\r", "\n"):
+        if _current_font_num is not None:
+          _entry_chunks.append(_char)  # Collect visible characters of the font family name.
+        _offset += 1
+      else:
+        _offset += 1  # Ignore literal line breaks inside the font table.
+    _result = _offset
+    return _result
+
+  def _parse_colour_table(self, _rtf_data, _offset, _colour_map):
+    #  Consume an RTF \colortbl group from _offset to its closing brace and populate _colour_map.
+    _total_length = len(_rtf_data)
+    _depth = 1  # Start at depth 1 because caller already consumed the opening brace of \colortbl.
+    _colour_index = 0  # Slot 0 is typically an empty leading semicolon representing auto/default colour.
+    _red = 0
+    _green = 0
+    _blue = 0
+    _has_rgb = False  # Track whether current semicolon-delimited slot defines explicit RGB channels.
+
+    while _offset < _total_length and _depth > 0:
+      _char = _rtf_data[_offset]
+      if _char == "{":
+        _depth += 1
+        _offset += 1
+      elif _char == "}":
+        _depth -= 1
+        _offset += 1
+      elif _char == ";":
+        if _has_rgb:
+          _colour_map[_colour_index] = Gdk.RGBA(_red / 255.0, _green / 255.0, _blue / 255.0, 1.0)
+        _colour_index += 1  # Advance to next \cfN colour table slot on every semicolon.
+        _red = 0
+        _green = 0
+        _blue = 0
+        _has_rgb = False
+        _offset += 1
       elif _char == "\\":
         _offset += 1
-        if _offset < _total_length:
-          _escape_char = _rtf_data[_offset]
-          if _escape_char in ("\\", "{", "}"):
-            self._insert_styled_char(_escape_char, _state, _font_cache, _colour_cache)  # Insert escaped literal.
-            _offset += 1
-          elif _escape_char == "'" and _offset + 2 < _total_length:
-            _hex_digits = _rtf_data[_offset + 1:_offset + 3]
-            _decoded_char = self._decode_rtf_hex(_hex_digits)  # Decode Windows-1252 / Latin-1 \'hh escape.
-            if _decoded_char:
-              self._insert_styled_char(_decoded_char, _state, _font_cache, _colour_cache)
-            _offset += 3
-          elif (
-            _escape_char == "u"
-            and _offset + 1 < _total_length
-            and (_rtf_data[_offset + 1].isdigit() or _rtf_data[_offset + 1] == "-")
-          ):
-            _digit_end = _offset + 1
-            if _rtf_data[_digit_end] == "-":
-              _digit_end += 1
-            while _digit_end < _total_length and _rtf_data[_digit_end].isdigit():
-              _digit_end += 1
-            _unicode_code = int(_rtf_data[_offset + 1:_digit_end])
-            if _unicode_code < 0:
-              _unicode_code += 65536  # Convert signed 16-bit RTF code point to unsigned Unicode scalar.
-            _unicode_char = unichr(_unicode_code) if sys.version_info[0] < 3 else chr(_unicode_code)
-            self._insert_styled_char(_unicode_char, _state, _font_cache, _colour_cache)
-            if _digit_end + 2 < _total_length and _rtf_data[_digit_end:_digit_end + 2] == "\\'":
-              _offset = _digit_end + 4  # Skip ANSI \'hh fallback pair following a \uN Unicode escape.
-            else:
-              _offset = _digit_end + (1 if _digit_end < _total_length and _rtf_data[_digit_end] == "?" else 0)
-          else:
-            _word_end = _offset
-            while _word_end < _total_length and _rtf_data[_word_end].isalpha():
-              _word_end += 1
-            _control_word = _rtf_data[_offset:_word_end]
-            _param_end = _word_end
-            while _param_end < _total_length and (_rtf_data[_param_end].isdigit() or _rtf_data[_param_end] == "-"):
-              _param_end += 1
-            _param_value = int(_rtf_data[_word_end:_param_end]) if _param_end > _word_end else None
-            if _param_end < _total_length and _rtf_data[_param_end] == " ":
-              _param_end += 1  # Consume single space delimiter terminating the control word.
-
-            self._apply_rtf_control_word(
-              _control_word, _param_value, _state, _font_map, _colour_map,
-              _default_family, _default_points, _font_cache, _colour_cache
-            )
-            _offset = _param_end
+        _word_end = _offset
+        while _word_end < _total_length and _rtf_data[_word_end].isalpha():
+          _word_end += 1
+        _word = _rtf_data[_offset:_word_end]
+        _num_end = _word_end
+        while _num_end < _total_length and _rtf_data[_num_end].isdigit():
+          _num_end += 1
+        if _num_end > _word_end:
+          _val = int(_rtf_data[_word_end:_num_end])  # Parse 0-255 channel intensity value.
+          if _word == "red":
+            _red = _val
+            _has_rgb = True
+          elif _word == "green":
+            _green = _val
+            _has_rgb = True
+          elif _word == "blue":
+            _blue = _val
+            _has_rgb = True
+        _offset = _num_end
       else:
-        self._insert_styled_char(_char, _state, _font_cache, _colour_cache)  # Insert plain character with state.
-        _offset += 1
-
+        _offset += 1  # Skip whitespace or line breaks between colour entries.
+    _result = _offset
+    return _result
 
   def _apply_rtf_control_word(
     self, _control_word, _param_value, _state, _font_map, _colour_map,
@@ -995,7 +1353,7 @@ class _rtf_editor(Gtk.Window):
     elif _control_word == "pard":
       _state["align"] = self._tag_left  # Reset paragraph properties to default left alignment.
     elif _control_word == "tab":
-      self._insert_styled_char("\t", _state, _font_cache, _colour_cache)  # Insert literal tab character.
+      self._insert_styled_text("\t", _state, _font_cache, _colour_cache)  # Insert literal tab character.
     elif _control_word == "plain":
       _state["bold"] = False
       _state["italic"] = False
@@ -1009,42 +1367,199 @@ class _rtf_editor(Gtk.Window):
       _paragraph_state["italic"] = False
       _paragraph_state["underline"] = False
       _paragraph_state["rgba"] = None
-      self._insert_styled_char("\n", _paragraph_state, _font_cache, _colour_cache)
+      self._insert_styled_text("\n", _paragraph_state, _font_cache, _colour_cache)
 
 
-  def _insert_styled_char(self, _char, _state, _font_cache, _colour_cache):
-    #  Insert a single character into the text buffer and apply tags matching the active RTF state.
+  def _insert_styled_text(self, _text, _state, _font_cache, _colour_cache):
+    #  Insert a contiguous text run into the buffer and apply tags matching the active RTF state.
+    if _text:
+      _default_family, _default_points = self._get_default_font_info()
+      _insert_end = self._textbuffer.get_end_iter()
+      _start_offset = _insert_end.get_offset()
+      self._textbuffer.insert(_insert_end, _text)
+      _start_iter = self._textbuffer.get_iter_at_offset(_start_offset)
+      _end_iter = self._textbuffer.get_end_iter()
+
+      _font_family = _state["font"]
+      _font_points = _state["size"]
+      if _font_family != _default_family or abs(_font_points - _default_points) > 0.01:
+        _font_key = (_font_family, _font_points)
+        if _font_key not in _font_cache:
+          _font_cache[_font_key] = self._make_font_tag(_font_family, _font_points)  # Cache font tags to avoid bloat.
+        self._textbuffer.apply_tag(_font_cache[_font_key], _start_iter, _end_iter)
+
+      if _state["bold"]:
+        self._textbuffer.apply_tag(self._tag_bold, _start_iter, _end_iter)
+      if _state["italic"]:
+        self._textbuffer.apply_tag(self._tag_italic, _start_iter, _end_iter)
+      if _state["underline"]:
+        self._textbuffer.apply_tag(self._tag_underline, _start_iter, _end_iter)
+      self._textbuffer.apply_tag(_state["align"], _start_iter, _end_iter)
+
+      _rgba = _state["rgba"]
+      if _rgba is not None:
+        _colour_key = (_rgba.red, _rgba.green, _rgba.blue)
+        if _colour_key not in _colour_cache:
+          _colour_cache[_colour_key] = self._textbuffer.create_tag(None, foreground_rgba=_rgba)  # Cache colour tags.
+        self._textbuffer.apply_tag(_colour_cache[_colour_key], _start_iter, _end_iter)
+
+
+  def _deserialize_rtf(self, _rtf_data):
+    #  Parse an RTF document string in a single pass and populate the text buffer.
     _default_family, _default_points = self._get_default_font_info()
-    _insert_end = self._textbuffer.get_end_iter()
-    _char_offset = _insert_end.get_offset()
-    self._textbuffer.insert(_insert_end, _char)
-    _start_iter = self._textbuffer.get_iter_at_offset(_char_offset)
-    _end_iter = self._textbuffer.get_end_iter()
+    _font_map = {0: _default_family}  # Map RTF \fN indices to font family names.
+    _colour_map = {0: None}  # Map RTF \cfN indices to Gdk.RGBA instances.
+    _font_cache = {}  # Cache created font tags by (family, size) key.
+    _colour_cache = {}  # Cache created colour tags by (red, green, blue) key.
+    _skip_destinations = (
+      "*", "stylesheet", "info", "generator", "pict", "shppict",
+      "nonshppict", "object", "fldinst", "themedata",
+      "colorschememapping", "datastore",
+    )
 
-    _font_family = _state["font"]
-    _font_points = _state["size"]
-    if _font_family != _default_family or abs(_font_points - _default_points) > 0.01:
-      _font_key = (_font_family, _font_points)
-      if _font_key not in _font_cache:
-        _font_cache[_font_key] = self._make_font_tag(_font_family, _font_points)  # Cache font tags to avoid bloat.
-      self._textbuffer.apply_tag(_font_cache[_font_key], _start_iter, _end_iter)
+    _state = {
+      "bold": False,
+      "italic": False,
+      "underline": False,
+      "font": _font_map.get(0, _default_family),
+      "size": _default_points,
+      "rgba": None,
+      "align": self._tag_left,
+    }
+    _state_stack = []  # Stack for saving and restoring formatting state across { ... } groups.
+    _pending_chars = []  # Buffer contiguous characters sharing identical formatting state.
+    _pending_state = None
+    _group_depth = 0  # Track current nested brace depth across the document.
+    _skip_depth = None  # Hold brace depth of an active non-body destination group to ignore.
+    _offset = 0
+    _total_length = len(_rtf_data)
 
-    if _state["bold"]:
-      self._textbuffer.apply_tag(self._tag_bold, _start_iter, _end_iter)
-    if _state["italic"]:
-      self._textbuffer.apply_tag(self._tag_italic, _start_iter, _end_iter)
-    if _state["underline"]:
-      self._textbuffer.apply_tag(self._tag_underline, _start_iter, _end_iter)
-    self._textbuffer.apply_tag(_state["align"], _start_iter, _end_iter)
+    while _offset < _total_length:
+      _char = _rtf_data[_offset]
+      if _char == "{":
+        if _pending_chars and _skip_depth is None:
+          self._insert_styled_text("".join(_pending_chars), _pending_state, _font_cache, _colour_cache)
+          _pending_chars = []  # Flush buffered run before entering a new group scope.
+        _group_depth += 1
+        _state_stack.append(dict(_state))  # Save enclosing formatting state on group entry.
+        _offset += 1
 
-    _rgba = _state["rgba"]
-    if _rgba is not None:
-      _colour_key = (_rgba.red, _rgba.green, _rgba.blue)
-      if _colour_key not in _colour_cache:
-        _colour_cache[_colour_key] = self._textbuffer.create_tag(None, foreground_rgba=_rgba)  # Cache colour tags.
-      self._textbuffer.apply_tag(_colour_cache[_colour_key], _start_iter, _end_iter)
-    self._raise_style_tags()
+        if _skip_depth is None:
+          _probe = _offset
+          while _probe < _total_length and _rtf_data[_probe] in (" ", "\t", "\r", "\n"):
+            _probe += 1  # Skip optional whitespace between opening brace and destination keyword.
+          if _probe < _total_length and _rtf_data[_probe] == "\\":
+            _dest_name, _dest_end = self._read_rtf_destination(_rtf_data, _probe + 1)
+            if _dest_name == "fonttbl":
+              _offset = self._parse_font_table(_rtf_data, _dest_end, _font_map)  # Consume entire font table.
+              if _state_stack:
+                _state = _state_stack.pop()  # Pop saved state since _parse_font_table consumed closing brace.
+              _group_depth -= 1
+            elif _dest_name == "colortbl":
+              _offset = self._parse_colour_table(_rtf_data, _dest_end, _colour_map)  # Consume entire colour table.
+              if _state_stack:
+                _state = _state_stack.pop()  # Pop saved state since _parse_colour_table consumed closing brace.
+              _group_depth -= 1
+            elif _dest_name in _skip_destinations:
+              _skip_depth = _group_depth  # Suppress output until matching closing brace exits this depth.
+              _offset = _dest_end
+      elif _char == "}":
+        if _pending_chars and _skip_depth is None:
+          self._insert_styled_text("".join(_pending_chars), _pending_state, _font_cache, _colour_cache)
+          _pending_chars = []  # Flush buffered run before restoring outer group formatting.
+        if _state_stack:
+          _state = _state_stack.pop()  # Restore formatting state from enclosing group.
+        if _skip_depth is not None and _group_depth <= _skip_depth:
+          _skip_depth = None  # Re-enable text output now that skipped destination group has closed.
+        if _group_depth > 0:
+          _group_depth -= 1
+        _offset += 1
+      elif _char in ("\r", "\n"):
+        _offset += 1  # Ignore raw line breaks outside explicit \par control words.
+      elif _char == "\\":
+        _offset += 1
+        if _offset < _total_length:
+          _escape_char = _rtf_data[_offset]
+          if _escape_char in ("\\", "{", "}"):
+            if _skip_depth is None:
+              if _pending_chars and _pending_state != _state:
+                self._insert_styled_text("".join(_pending_chars), _pending_state, _font_cache, _colour_cache)
+                _pending_chars = []
+              _pending_state = dict(_state)
+              _pending_chars.append(_escape_char)  # Queue escaped literal brace or backslash.
+            _offset += 1
+          elif _escape_char == "'" and _offset + 2 < _total_length:
+            if _skip_depth is None:
+              _hex_digits = _rtf_data[_offset + 1:_offset + 3]
+              _decoded_char = self._decode_rtf_hex(_hex_digits)  # Decode Windows-1252 / Latin-1 \'hh escape.
+              if _decoded_char:
+                if _pending_chars and _pending_state != _state:
+                  self._insert_styled_text("".join(_pending_chars), _pending_state, _font_cache, _colour_cache)
+                  _pending_chars = []
+                _pending_state = dict(_state)
+                _pending_chars.append(_decoded_char)
+            _offset += 3
+          elif (
+            _escape_char == "u"
+            and _offset + 1 < _total_length
+            and (_rtf_data[_offset + 1].isdigit() or _rtf_data[_offset + 1] == "-")
+          ):
+            _digit_end = _offset + 1
+            if _rtf_data[_digit_end] == "-":
+              _digit_end += 1  # Include negative sign for signed 16-bit Unicode values above 32767.
+            while _digit_end < _total_length and _rtf_data[_digit_end].isdigit():
+              _digit_end += 1
+            if _skip_depth is None:
+              _unicode_code = int(_rtf_data[_offset + 1:_digit_end])
+              if _unicode_code < 0:
+                _unicode_code += 65536  # Wrap signed 16-bit RTF code point into unsigned Unicode range.
+              _unicode_char = unichr(_unicode_code) if sys.version_info[0] < 3 else chr(_unicode_code)
+              if _pending_chars and _pending_state != _state:
+                self._insert_styled_text("".join(_pending_chars), _pending_state, _font_cache, _colour_cache)
+                _pending_chars = []
+              _pending_state = dict(_state)
+              _pending_chars.append(_unicode_char)
+            if _digit_end + 2 < _total_length and _rtf_data[_digit_end:_digit_end + 2] == "\\'":
+              _offset = _digit_end + 4  # Skip ANSI \'hh fallback pair following a \uN Unicode escape.
+            else:
+              _offset = _digit_end + (1 if _digit_end < _total_length and _rtf_data[_digit_end] == "?" else 0)
+          else:
+            _word_end = _offset
+            while _word_end < _total_length and _rtf_data[_word_end].isalpha():
+              _word_end += 1  # Scan ASCII letters forming the RTF control word name.
+            _control_word = _rtf_data[_offset:_word_end]
+            _param_end = _word_end
+            while _param_end < _total_length and (_rtf_data[_param_end].isdigit() or _rtf_data[_param_end] == "-"):
+              _param_end += 1  # Scan optional signed integer parameter attached to the control word.
+            _param_value = int(_rtf_data[_word_end:_param_end]) if _param_end > _word_end else None
+            if _param_end < _total_length and _rtf_data[_param_end] == " ":
+              _param_end += 1  # Consume single space delimiter terminating the control word.
 
+            if _control_word == "bin" and _param_value is not None and _param_value > 0:
+              _offset = min(_total_length, _param_end + _param_value)  # Jump over raw binary bytes safely.
+            elif _skip_depth is None:
+              if _pending_chars:
+                self._insert_styled_text("".join(_pending_chars), _pending_state, _font_cache, _colour_cache)
+                _pending_chars = []  # Flush buffered run before applying new formatting state.
+              self._apply_rtf_control_word(
+                _control_word, _param_value, _state, _font_map, _colour_map,
+                _default_family, _default_points, _font_cache, _colour_cache
+              )
+              _offset = _param_end
+            else:
+              _offset = _param_end  # Advance past control word while inside a skipped destination group.
+      else:
+        if _skip_depth is None:
+          if _pending_chars and _pending_state != _state:
+            self._insert_styled_text("".join(_pending_chars), _pending_state, _font_cache, _colour_cache)
+            _pending_chars = []
+          _pending_state = dict(_state)
+          _pending_chars.append(_char)  # Accumulate plain character into current formatting run.
+        _offset += 1
+
+    if _pending_chars and _skip_depth is None:
+      self._insert_styled_text("".join(_pending_chars), _pending_state, _font_cache, _colour_cache)
+    self._raise_style_tags()  # Elevate bold, italic, and underline tag priority once after loading.
 
   #
   #  Common helper methods shared across editor features.
