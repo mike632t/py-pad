@@ -36,6 +36,9 @@
 #                    - Added support for numbered and unnumbered lists back
 #                      to refactored code - MT
 #                    - Fixed scrolling - MT
+#  13 Dec 26   0.6   - Implemented a pair of stacks to enable undo and redo
+#                      operations - MT
+#                    - Fixed crash when deleting multiple list items - MT
 #
 #
 #  To Do:            -
@@ -46,7 +49,7 @@ import cairo
 import gi
 
 NAME = "py-pad"
-VERSION = "0.5.0012"
+VERSION = "0.6.0014"
 
 DEFAULT_WIDTH = 900
 DEFAULT_HEIGHT = 750
@@ -178,11 +181,63 @@ class _document_model(object):
     self.default_size = float(_default_size)  # Base point size for unstyled text.
     self.paragraphs = [_paragraph()]  # Always maintain at least one paragraph in the document.
     self.modified = False  # Track whether edits have occurred since last load or save.
+    self._undo_stack = []  # Stack of (cloned_paragraphs, cursor_pos) snapshots.
+    self._redo_stack = []  # Stack of undone (cloned_paragraphs, cursor_pos) snapshots.
 
   def clear(self):
     #  Reset the document back to a single empty default paragraph.
     self.paragraphs = [_paragraph()]
     self.modified = False
+    self._undo_stack = []
+    self._redo_stack = []
+
+  def _clone_paragraphs(self):
+    #  Return a deep copy of self.paragraphs and all contained _text_run objects.
+    _copies = []
+    for _para in self.paragraphs:
+      _run_copies = [_run.clone() for _run in _para.runs]
+      _copies.append(_paragraph(_para.align, _para.list_style, _para.list_start, _run_copies))
+    _result = _copies
+    return _result
+
+  def push_undo(self, _cursor_pos=(0, 0)):
+    #  Save the current document paragraphs and cursor position onto the undo stack.
+    self._undo_stack.append((self._clone_paragraphs(), _cursor_pos))
+    if len(self._undo_stack) > 100:
+      del self._undo_stack[0]
+    self._redo_stack = []
+
+  def undo(self, _current_cursor=(0, 0)):
+    #  Restore the previous snapshot from _undo_stack and return its cursor position (or None).
+    _result = None
+    if self._undo_stack:
+      self._redo_stack.append((self._clone_paragraphs(), _current_cursor))
+      _paras, _pos = self._undo_stack.pop()
+      self.paragraphs = _paras
+      self.modified = True
+      _result = _pos
+    return _result
+
+  def redo(self, _current_cursor=(0, 0)):
+    #  Re-apply the most recently undone snapshot from _redo_stack and return its cursor (or None).
+    _result = None
+    if self._redo_stack:
+      self._undo_stack.append((self._clone_paragraphs(), _current_cursor))
+      _paras, _pos = self._redo_stack.pop()
+      self.paragraphs = _paras
+      self.modified = True
+      _result = _pos
+    return _result
+
+  def can_undo(self):
+    #  Return True when at least one undo snapshot is available.
+    _result = len(self._undo_stack) > 0
+    return _result
+
+  def can_redo(self):
+    #  Return True when at least one redo snapshot is available.
+    _result = len(self._redo_stack) > 0
+    return _result
 
   def get_list_number(self, _para_index):
     #  Compute the 1-based sequence number for _para_index within its contiguous list block.
@@ -469,6 +524,10 @@ class _py_pad(Gtk.Window):
 
     self._apply_css()
 
+    #  Register window accelerator group so Ctrl+Z / Ctrl+Y and Edit shortcuts trigger menu items.
+    self._accel_group = Gtk.AccelGroup()
+    self.add_accel_group(self._accel_group)
+
     #  Top-level vertical container holding menubar, two toolbars, and scrolled page.
     _vbox = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
     self.add(_vbox)
@@ -555,7 +614,7 @@ class _py_pad(Gtk.Window):
     _file_menu = Gtk.Menu()
     _file_item = Gtk.MenuItem.new_with_mnemonic("_File")
     _file_item.set_submenu(_file_menu)
-    for _label, _cb in [
+    for _label, _callback in [
       ("_New", self._on_new),
       ("_Open...", self._on_open),
       ("_Save", self._on_save),
@@ -568,29 +627,42 @@ class _py_pad(Gtk.Window):
       if _label is None:
         _file_menu.append(Gtk.SeparatorMenuItem())
       else:
-        _mi = Gtk.MenuItem.new_with_mnemonic(_label)
-        _mi.connect("activate", _cb)
-        _file_menu.append(_mi)
+        _menu_item = Gtk.MenuItem.new_with_mnemonic(_label)
+        _menu_item.connect("activate", _callback)
+        _file_menu.append(_menu_item)
     _menubar.append(_file_item)
 
-    #  Edit menu: Cut, Copy, Paste, Select All.
+    #  Edit menu: Undo, Redo | Cut, Copy, Paste | Select All.
     _edit_menu = Gtk.Menu()
     _edit_item = Gtk.MenuItem.new_with_mnemonic("_Edit")
     _edit_item.set_submenu(_edit_menu)
-    for _label, _cb in [
-      ("Cu_t", self._on_cut),
-      ("_Copy", self._on_copy),
-      ("_Paste", self._on_paste),
-      (None, None),
-      ("Select _All", self._on_select_all)
+    for _label, _accel, _callback in [
+      ("_Undo", "<Control>z", self._on_undo),
+      ("_Redo", "<Control>y", self._on_redo),
+      (None, None, None),
+      ("Cu_t", "<Control>x", self._on_cut),
+      ("_Copy", "<Control>c", self._on_copy),
+      ("_Paste", "<Control>v", self._on_paste),
+      (None, None, None),
+      ("Select _All", "<Control>a", self._on_select_all)
     ]:
       if _label is None:
         _edit_menu.append(Gtk.SeparatorMenuItem())
       else:
-        _mi = Gtk.MenuItem.new_with_mnemonic(_label)
-        _mi.connect("activate", _cb)
-        _edit_menu.append(_mi)
+        _menu_item = Gtk.MenuItem.new_with_mnemonic(_label)
+        if _accel is not None:
+          _key, _mods = Gtk.accelerator_parse(_accel)
+          _menu_item.add_accelerator("activate", self._accel_group, _key, _mods, Gtk.AccelFlags.VISIBLE)
+        _menu_item.connect("activate", _callback)
+        if _label == "_Undo":
+          self._menu_undo = _menu_item
+          _menu_item.set_sensitive(False)
+        elif _label == "_Redo":
+          self._menu_redo = _menu_item
+          _menu_item.set_sensitive(False)
+        _edit_menu.append(_menu_item)
     _menubar.append(_edit_item)
+
 
     #  Search menu placeholder: Find...
     _search_menu = Gtk.Menu()
@@ -619,15 +691,15 @@ class _py_pad(Gtk.Window):
     _fmt_menu = Gtk.Menu()
     _fmt_item = Gtk.MenuItem.new_with_mnemonic("F_ormat")
     _fmt_item.set_submenu(_fmt_menu)
-    for _label, _cb in [
+    for _label, _callback in [
       ("_Font...", self._on_font_dialog),
       ("_Bullet Style", lambda _w: self._toggle_list("bullet")),
       ("_Numbering...", self._on_format_numbering_dialog),
       ("_Paragraph...", self._on_paragraph_dialog)
     ]:
-      _mi = Gtk.MenuItem.new_with_mnemonic(_label)
-      _mi.connect("activate", _cb)
-      _fmt_menu.append(_mi)
+      _menu_item = Gtk.MenuItem.new_with_mnemonic(_label)
+      _menu_item.connect("activate", _callback)
+      _fmt_menu.append(_menu_item)
     _menubar.append(_fmt_item)
 
     #  Help menu: About.
@@ -648,7 +720,7 @@ class _py_pad(Gtk.Window):
     _toolbar.set_style(Gtk.ToolbarStyle.ICONS)
     _toolbar.set_icon_size(Gtk.IconSize.LARGE_TOOLBAR)
 
-    for _icon, _tip, _cb in [
+    for _icon, _tip, _callback in [
       ("document-new", "New", self._on_new),
       ("document-open", "Open", self._on_open),
       ("document-save", "Save", self._on_save),
@@ -677,7 +749,7 @@ class _py_pad(Gtk.Window):
         _btn = Gtk.ToolButton()
         _btn.set_icon_name(_icon)
         _btn.set_tooltip_text(_tip)
-        _btn.connect("clicked", _cb)
+        _btn.connect("clicked", _callback)
         _toolbar.insert(_btn, -1)
 
     _result = _toolbar
@@ -848,6 +920,7 @@ class _py_pad(Gtk.Window):
       _rgba = (round(_c.red, 4), round(_c.green, 4), round(_c.blue, 4), round(_c.alpha, 4))
       _start_pos, _end_pos = self._get_model_selection()
       if _start_pos != _end_pos:
+        self._model.push_undo(_start_pos)
         self._model.apply_run_style(*(_start_pos + _end_pos), rgba=_rgba)
         self._sync_view_from_model(_start_pos, _end_pos)
       else:
@@ -1067,54 +1140,64 @@ class _py_pad(Gtk.Window):
     self._update_title()
     self._sync_toolbar_to_cursor()
 
+  def _schedule_view_sync(self, _cursor_pos, _sel_bound_pos=None):
+    #  Defer buffer rebuild until after GTK finishes unwinding active TextBuffer signals.
+    def _do_sync():
+      self._sync_view_from_model(_cursor_pos, _sel_bound_pos if _sel_bound_pos is not None else _cursor_pos)
+      _done = False
+      return _done
+    GLib.idle_add(_do_sync, priority=GLib.PRIORITY_HIGH_IDLE)
+
   def _on_buffer_insert_text(self, _buffer, _location, _text, _len):
-    #  Intercept user text insertion, update _document_model, and re-render the view.
-    if self._syncing_view:
-      return
-    _buffer.stop_emission_by_name("insert-text")
-    if not isinstance(_text, _unicode):
-      _text = _text.decode("utf-8", errors="replace")
-    if self._buffer.get_has_selection():
-      _start_pos, _end_pos = self._get_model_selection()
-      _ins_para, _ins_off = self._model.delete_range(*(_start_pos + _end_pos))
-    else:
-      _ins_para, _ins_off = self._iter_to_model_pos(_location)
-    _style = self._pending_style if self._pending_style is not None else self._model.style_at(_ins_para, _ins_off)
-    _new_pos = self._model.insert_text(_ins_para, _ins_off, _text, _style)
-    #  Preserve the active character style across a trailing newline into an empty paragraph.
-    if _text.endswith(u"\n") and self._model.paragraphs[_new_pos[0]].length() == 0:
-      self._pending_style = _style.clone(u"")
-    else:
-      self._pending_style = None
-    self._sync_view_from_model(_new_pos, _new_pos)
+    #  Intercept user text insertion, update _document_model, and schedule view re-render.
+    if not self._syncing_view:
+      _buffer.stop_emission_by_name("insert-text")
+      if not isinstance(_text, _unicode):
+        _text = _text.decode("utf-8", errors="replace")
+      if self._buffer.get_has_selection():
+        _start_pos, _end_pos = self._get_model_selection()
+        self._model.push_undo(_start_pos)
+        _ins_para, _ins_off = self._model.delete_range(*(_start_pos + _end_pos))
+      else:
+        _ins_para, _ins_off = self._iter_to_model_pos(_location)
+        self._model.push_undo((_ins_para, _ins_off))
+      _style = self._pending_style if self._pending_style is not None else self._model.style_at(_ins_para, _ins_off)
+      _new_pos = self._model.insert_text(_ins_para, _ins_off, _text, _style)
+      #  Preserve the active character style across a trailing newline into an empty paragraph.
+      if _text.endswith(u"\n") and self._model.paragraphs[_new_pos[0]].length() == 0:
+        self._pending_style = _style.clone(u"")
+      else:
+        self._pending_style = None
+      self._schedule_view_sync(_new_pos, _new_pos)
 
   def _on_buffer_delete_range(self, _buffer, _start, _end):
     #  Intercept backspace, delete, or cut operations and update _document_model cleanly.
-    if self._syncing_view:
-      return
-    _buffer.stop_emission_by_name("delete-range")
-    _start_pos = self._iter_to_model_pos(_start)
-    _end_pos = self._iter_to_model_pos(_end)
-    if _start_pos > _end_pos:
-      _start_pos, _end_pos = _end_pos, _start_pos
+    if not self._syncing_view:
+      _buffer.stop_emission_by_name("delete-range")
+      _start_pos = self._iter_to_model_pos(_start)
+      _end_pos = self._iter_to_model_pos(_end)
+      if _start_pos > _end_pos:
+        _start_pos, _end_pos = _end_pos, _start_pos
+      self._model.push_undo(_end_pos)
 
-    #  Handle backspace at offset 0 of a list paragraph by turning it back into plain text.
-    if (_start_pos == _end_pos and _start.get_line_offset() <= self._para_line_map[_start_pos[0]][1]):
+      _start_line_off = _start.get_line_offset()
       _p_idx = _start_pos[0]
-      if self._model.paragraphs[_p_idx].list_style != "none":
-        self._model.apply_paragraph_style(_p_idx, _p_idx, _list_style="none")
-        self._sync_view_from_model((_p_idx, 0), (_p_idx, 0))
-        return
-      elif _p_idx > 0:
-        #  Merge the current paragraph into the end of the preceding paragraph.
-        _prev_len = self._model.paragraphs[_p_idx - 1].length()
-        _new_pos = self._model.delete_range(_p_idx - 1, _prev_len, _p_idx, 0)
-        self._sync_view_from_model(_new_pos, _new_pos)
-        return
+      _marker_len = self._para_line_map[_p_idx][1] if _p_idx < len(self._para_line_map) else 0
 
-    _new_pos = self._model.delete_range(_start_pos[0], _start_pos[1], _end_pos[0], _end_pos[1])
-    self._pending_style = None
-    self._sync_view_from_model(_new_pos, _new_pos)
+      if _start_pos == _end_pos and _start_line_off <= _marker_len:
+        if self._model.paragraphs[_p_idx].list_style != "none":
+          self._model.apply_paragraph_style(_p_idx, _p_idx, _list_style="none")
+          _new_pos = (_p_idx, 0)
+        elif _p_idx > 0:
+          _prev_len = self._model.paragraphs[_p_idx - 1].length()
+          _new_pos = self._model.delete_range(_p_idx - 1, _prev_len, _p_idx, 0)
+        else:
+          _new_pos = (0, 0)
+      else:
+        _new_pos = self._model.delete_range(_start_pos[0], _start_pos[1], _end_pos[0], _end_pos[1])
+
+      self._pending_style = None
+      self._schedule_view_sync(_new_pos, _new_pos)
 
   def _active_style(self):
     #  Return the pending typing style or the character style under the active caret.
@@ -1131,6 +1214,7 @@ class _py_pad(Gtk.Window):
       return
     _start_pos, _end_pos = self._get_model_selection()
     if _start_pos != _end_pos:
+      self._model.push_undo(_start_pos)
       self._model.apply_run_style(*(_start_pos + _end_pos), **{_attr: _value})
       self._sync_view_from_model(_start_pos, _end_pos)
     else:
@@ -1146,6 +1230,7 @@ class _py_pad(Gtk.Window):
     if _family:
       _start_pos, _end_pos = self._get_model_selection()
       if _start_pos != _end_pos:
+        self._model.push_undo(_start_pos)
         self._model.apply_run_style(*(_start_pos + _end_pos), font=_family)
         self._sync_view_from_model(_start_pos, _end_pos)
       else:
@@ -1162,6 +1247,7 @@ class _py_pad(Gtk.Window):
       _size = float(_size_txt)
       _start_pos, _end_pos = self._get_model_selection()
       if _start_pos != _end_pos:
+        self._model.push_undo(_start_pos)
         self._model.apply_run_style(*(_start_pos + _end_pos), size=_size)
         self._sync_view_from_model(_start_pos, _end_pos)
       else:
@@ -1189,13 +1275,14 @@ class _py_pad(Gtk.Window):
     if self._updating_toolbar or not _widget.get_active():
       return
     _start_pos, _end_pos = self._get_model_selection()
+    self._model.push_undo(_start_pos)
     self._model.apply_paragraph_style(_start_pos[0], _end_pos[0], _align=_align)
     self._sync_view_from_model(_start_pos, _end_pos)
-
 
   def _toggle_list(self, _list_style):
     #  Toggle a list style on or off across the currently selected paragraphs.
     _start_pos, _end_pos = self._get_model_selection()
+    self._model.push_undo(_start_pos)
     _cur = self._model.paragraphs[_start_pos[0]].list_style
     _next = "none" if _cur == _list_style else _list_style
     self._model.apply_paragraph_style(_start_pos[0], _end_pos[0], _list_style=_next, _list_start=1)
@@ -1210,6 +1297,7 @@ class _py_pad(Gtk.Window):
       _model = _widget.get_model()
       _code = _model.get_value(_tree_iter, 0)
       _start_pos, _end_pos = self._get_model_selection()
+      self._model.push_undo(_start_pos)
       self._model.apply_paragraph_style(_start_pos[0], _end_pos[0], _list_style=_code, _list_start=1)
       self._sync_view_from_model(_start_pos, _end_pos)
 
@@ -1235,6 +1323,7 @@ class _py_pad(Gtk.Window):
             self._buffer.place_cursor(_target_it)
           _handled = True
         elif _keyval == Gdk.KEY_BackSpace and _para.list_style != "none" and _line_off <= _marker_len:
+          self._model.push_undo((_p_idx, 0))
           if _p_idx == 0:
             #  At the very top of the document, Backspace removes the list marker.
             self._model.apply_paragraph_style(0, 0, _list_style="none")
@@ -1254,6 +1343,7 @@ class _py_pad(Gtk.Window):
         elif _keyval == Gdk.KEY_Delete and _off == _para.length() and _p_idx + 1 < len(self._model.paragraphs):
           _next_para = self._model.paragraphs[_p_idx + 1]
           if _next_para.list_style != "none":
+            self._model.push_undo((_p_idx, _off))
             if _para.length() == 0 and _para.list_style == "none":
               del self._model.paragraphs[_p_idx]
               self._model.modified = True
@@ -1355,12 +1445,34 @@ class _py_pad(Gtk.Window):
           break
     finally:
       self._updating_toolbar = False
+    if hasattr(self, "_menu_undo"):
+      self._menu_undo.set_sensitive(self._model.can_undo())
+    if hasattr(self, "_menu_redo"):
+      self._menu_redo.set_sensitive(self._model.can_redo())
+
+
+  def _on_undo(self, _widget=None):
+    #  Revert the document to the previous undo snapshot and re-render the view.
+    _cur_pos, _ = self._get_model_selection()
+    _restored_pos = self._model.undo(_cur_pos)
+    if _restored_pos is not None:
+      self._pending_style = None
+      self._sync_view_from_model(_restored_pos, _restored_pos)
+
+  def _on_redo(self, _widget=None):
+    #  Re-apply the next snapshot from the redo stack and re-render the view.
+    _cur_pos, _ = self._get_model_selection()
+    _restored_pos = self._model.redo(_cur_pos)
+    if _restored_pos is not None:
+      self._pending_style = None
+      self._sync_view_from_model(_restored_pos, _restored_pos)
 
   def _on_cut(self, _widget):
     #  Copy selected model text to the GTK clipboard and delete the selection from the model.
     self._on_copy(_widget)
     _start_pos, _end_pos = self._get_model_selection()
     if _start_pos != _end_pos:
+      self._model.push_undo(_start_pos)
       _new_pos = self._model.delete_range(*(_start_pos + _end_pos))
       self._sync_view_from_model(_new_pos, _new_pos)
 
@@ -1383,6 +1495,7 @@ class _py_pad(Gtk.Window):
     _text = _clip.wait_for_text()
     if _text:
       _start_pos, _end_pos = self._get_model_selection()
+      self._model.push_undo(_start_pos)
       if _start_pos != _end_pos:
         _ins_para, _ins_off = self._model.delete_range(*(_start_pos + _end_pos))
       else:
@@ -1455,7 +1568,6 @@ class _py_pad(Gtk.Window):
         self._sync_view_from_model(_new_pos, _new_pos)
     _dlg.destroy()
 
-
   def _on_font_dialog(self, _widget):
     #  Open the GTK FontChooserDialog and apply family, size, bold, and italic to the selection.
     _dlg = Gtk.FontChooserDialog(title="Font", parent=self)
@@ -1473,6 +1585,7 @@ class _py_pad(Gtk.Window):
         _italic = _fd.get_style() != Pango.Style.NORMAL
         _start_pos, _end_pos = self._get_model_selection()
         if _start_pos != _end_pos:
+          self._model.push_undo(_start_pos)
           self._model.apply_run_style(*(_start_pos + _end_pos), font=_fam, size=_sz, bold=_bold, italic=_italic)
           self._sync_view_from_model(_start_pos, _end_pos)
         else:
@@ -1507,6 +1620,7 @@ class _py_pad(Gtk.Window):
     if _dlg.run() == Gtk.ResponseType.OK:
       _chosen_code = _styles[_combo.get_active()][0]
       _start_num = _spin.get_value_as_int()
+      self._model.push_undo(_start_pos)
       self._model.apply_paragraph_style(_start_pos[0], _end_pos[0], _list_style=_chosen_code, _list_start=_start_num)
       self._sync_view_from_model(_start_pos, _end_pos)
     _dlg.destroy()
@@ -1526,6 +1640,7 @@ class _py_pad(Gtk.Window):
     _dlg.get_content_area().pack_start(_combo, False, False, 6)
     _dlg.show_all()
     if _dlg.run() == Gtk.ResponseType.OK:
+      self._model.push_undo(_start_pos)
       self._model.apply_paragraph_style(_start_pos[0], _end_pos[0], _align=_aligns[_combo.get_active()][0])
       self._sync_view_from_model(_start_pos, _end_pos)
     _dlg.destroy()
