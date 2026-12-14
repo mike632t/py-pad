@@ -39,6 +39,7 @@
 #  13 Dec 26   0.6   - Implemented a pair of stacks to enable undo and redo
 #                      operations - MT
 #                    - Fixed crash when deleting multiple list items - MT
+#  14 Dec 26         - Added printing - MT
 #
 #
 #  To Do:            -
@@ -61,8 +62,9 @@ LEFT_MARGIN = 50
 RIGHT_MARGIN = 50
 DEFAULT_FONT = "Sans 11"
 
+gi.require_version("PangoCairo", "1.0")
 gi.require_version("Gtk", "3.0")
-from gi.repository import Gtk, Gdk, GLib, GdkPixbuf, Pango
+from gi.repository import Gtk, Gdk, GLib, GdkPixbuf, Pango, PangoCairo
 
 if sys.version_info[0] >= 3:
   _unichr = chr
@@ -1645,23 +1647,6 @@ class _py_pad(Gtk.Window):
       self._sync_view_from_model(_start_pos, _end_pos)
     _dlg.destroy()
 
-  def _on_print(self, _widget):
-    #  Print the document text using Gtk.PrintOperation and Pango layout.
-    _op = Gtk.PrintOperation()
-    _lines = [self._model.format_list_marker(_i) + _p.plain_text() for _i, _p in enumerate(self._model.paragraphs)]
-    _print_text = u"\n".join(_lines)
-    def _draw_page(_operation, _context, _page_nr):
-      _cr = _context.get_cairo_context()
-      _layout = _context.create_pango_layout()
-      _layout.set_font_description(Pango.FontDescription(DEFAULT_FONT))
-      _layout.set_width(int(_context.get_width() * Pango.SCALE))
-      _layout.set_text(_print_text, -1)
-      _cr.move_to(0, 0)
-      Pango.cairo_show_layout(_cr, _layout)
-    _op.connect("begin-print", lambda _o, _c: _o.set_n_pages(1))
-    _op.connect("draw-page", _draw_page)
-    _op.run(Gtk.PrintOperationAction.PRINT_DIALOG, self)
-
   def _on_about_dialog(self, _widget):
     #  Display the About dialog with program version and license details.
     _dlg = Gtk.AboutDialog(transient_for=self, modal=True)
@@ -1672,6 +1657,146 @@ class _py_pad(Gtk.Window):
     _dlg.run()
     _dlg.destroy()
 
+  def _on_print(self, _widget):
+    #  Paginate and print the styled document model using Gtk.PrintOperation and PangoCairo.
+    _operation = Gtk.PrintOperation()
+    _pages = []
+
+    def _escape_markup(_text):
+      #  Strip invalid XML control characters and escape XML entities for Pango markup.
+      _clean_chars = []
+      for _char in _text:
+        _code = ord(_char)
+        if _code >= 32 or _char in (u"\t", u"\n"):
+          _clean_chars.append(_char)
+      _clean = u"".join(_clean_chars)
+      _escaped = (
+        _clean.replace(u"&", u"&amp;")
+        .replace(u"<", u"&lt;")
+        .replace(u">", u"&gt;")
+        .replace(u'"', u"&quot;")
+        .replace(u"'", u"&apos;")
+      )
+      _result = _escaped
+      return _result
+
+    def _build_run_markup(_run, _text, _allow_underline=True):
+      #  Wrap a text segment in a Pango <span> tag matching the _text_run's style attributes.
+      _use_underline = _run.underline and _allow_underline
+      _attrs = [
+        u'font_family="' + _escape_markup(_run.font) + u'"',
+        u'size="' + format(int(round(_run.size * Pango.SCALE)), "d") + u'"',
+        u'weight="' + (u"bold" if _run.bold else u"normal") + u'"',
+        u'style="' + (u"italic" if _run.italic else u"normal") + u'"',
+        u'underline="' + (u"single" if _use_underline else u"none") + u'"'
+      ]
+      if _run.rgba is not None:
+        _hex_color = u"#%02x%02x%02x" % (
+          int(round(_run.rgba[0] * 255)),
+          int(round(_run.rgba[1] * 255)),
+          int(round(_run.rgba[2] * 255))
+        )
+        _attrs.append(u'foreground="' + _hex_color + u'"')
+      _result = u"<span " + u" ".join(_attrs) + u">" + _escape_markup(_text) + u"</span>"
+      return _result
+
+    def _create_paragraph_layout(_context, _para_index, _page_width):
+      #  Create a configured Pango.Layout for a single paragraph including list markers and alignment.
+      _para = self._model.paragraphs[_para_index]
+      _layout = _context.create_pango_layout()
+      _layout.set_wrap(Pango.WrapMode.WORD_CHAR)
+      _layout.set_width(int(max(1.0, _page_width) * Pango.SCALE))
+
+      #  Map model alignment names to Pango.Alignment constants.
+      _align_map = {
+        "left": Pango.Alignment.LEFT,
+        "center": Pango.Alignment.CENTER,
+        "right": Pango.Alignment.RIGHT,
+        "justify": Pango.Alignment.LEFT
+      }
+      _layout.set_alignment(_align_map.get(_para.align, Pango.Alignment.LEFT))
+      _layout.set_justify(_para.align == "justify")
+
+      #  Configure hanging indentation so line 1 starts at x=0 and wrapped lines indent 36pt.
+      _marker = self._model.format_list_marker(_para_index)
+      if _para.list_style != "none" and len(_marker) > 0:
+        _tabs = Pango.TabArray.new(1, True)
+        _tabs.set_tab(0, Pango.TabAlign.LEFT, 36)
+        _layout.set_tabs(_tabs)
+        _layout.set_indent(-36 * Pango.SCALE)
+
+      #  Assemble Pango markup from the optional list marker and all formatted text runs.
+      _chunks = []
+      if len(_marker) > 0:
+        _marker_run = _para.runs[0] if _para.runs else self._model.style_at(_para_index, 0)
+        _chunks.append(_build_run_markup(_marker_run, _marker, False))
+      if _para.runs:
+        for _run in _para.runs:
+          if len(_run.text) > 0:
+            _chunks.append(_build_run_markup(_run, _run.text, True))
+      else:
+        #  Insert an un-underlined space on empty paragraphs so Pango reserves normal line height.
+        _empty_run = self._model.style_at(_para_index, 0)
+        _chunks.append(_build_run_markup(_empty_run, u" ", False))
+
+      #  Pass markup without an explicit length so PyGObject computes the UTF-8 byte count.
+      _layout.set_markup(u"".join(_chunks))
+      _result = _layout
+      return _result
+
+    def _begin_print(_op, _context):
+      #  Pre-measure every paragraph layout in print units and group them into pages.
+      _cr = _context.get_cairo_context()
+      _page_width = float(_context.get_width())
+      _page_height = float(_context.get_height())
+      _current_page = []
+      _cursor_y = 0.0
+
+      for _para_index in range(len(self._model.paragraphs)):
+        _layout = _create_paragraph_layout(_context, _para_index, _page_width)
+        PangoCairo.update_layout(_cr, _layout)
+        _, _logical_rect = _layout.get_extents()
+        _para_height = float(_logical_rect.height) / float(Pango.SCALE)
+
+        #  Start a new page when adding this paragraph would exceed the printable page height.
+        if _current_page and (_cursor_y + _para_height) > _page_height:
+          _pages.append(_current_page)
+          _current_page = []
+          _cursor_y = 0.0
+
+        _current_page.append((_layout, _cursor_y))
+        _cursor_y += _para_height
+
+      if _current_page:
+        _pages.append(_current_page)
+      if not _pages:
+        _pages.append([])
+      _op.set_n_pages(len(_pages))
+
+    def _draw_page(_op, _context, _page_number):
+      #  Render all pre-laid-out paragraphs assigned to _page_number onto the Cairo context.
+      _cr = _context.get_cairo_context()
+      if 0 <= _page_number < len(_pages):
+        for _layout, _pos_y in _pages[_page_number]:
+          _cr.save()
+          _cr.move_to(0.0, _pos_y)
+          PangoCairo.update_layout(_cr, _layout)
+          PangoCairo.show_layout(_cr, _layout)
+          _cr.restore()
+
+    _operation.connect("begin-print", _begin_print)
+    _operation.connect("draw-page", _draw_page)
+    _print_res = _operation.run(Gtk.PrintOperationAction.PRINT_DIALOG, self)
+    if _print_res == Gtk.PrintOperationResult.ERROR:
+      _err = _operation.get_error()
+      _msg = _err.message if _err is not None else "Unknown print error."
+      _dlg = Gtk.MessageDialog(
+        transient_for=self, modal=True, message_type=Gtk.MessageType.ERROR,
+        buttons=Gtk.ButtonsType.OK, text="Print Error"
+      )
+      _dlg.format_secondary_text(_msg)
+      _dlg.run()
+      _dlg.destroy()
 
   def _update_title(self):
     #  Show the base filename (or Untitled) and an asterisk when unsaved changes exist.
