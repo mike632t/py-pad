@@ -43,7 +43,9 @@
 #                    - Added missing icon for justified text to  formatting
 #                      toolbar - MT
 #                    - Tidied up variable names - MT
-#  14 Dec 26  (0018) - Added left and first-line paragraph indentation - MT
+#  15 Dec 26  (0018) - Added left and first-line paragraph indentation - MT
+#                    - Print preview works - MT
+#                    - Copy and paste formatted text - MT
 #
 #
 #  To Do:            -
@@ -54,7 +56,7 @@ import cairo
 import gi
 
 NAME = "py-pad"
-VERSION = "0.6.0018"
+VERSION = "0.6.0020"
 
 DEFAULT_WIDTH = 900
 DEFAULT_HEIGHT = 750
@@ -127,7 +129,7 @@ class _text_run(object):
     self.underline = bool(_underline)  # Single underline flag.
     self.rgba = _rgba  # Optional (r, g, b, a) float tuple, or None for default black.
 
-  def same_style(self, _other):
+  def _same_style(self, _other):
     #  Return True when two runs have identical formatting and can be merged.
     _result = (
       self.font == _other.font
@@ -139,7 +141,7 @@ class _text_run(object):
     )
     return _result
 
-  def clone(self, _new_text=None):
+  def _clone(self, _new_text=None):
     #  Create an independent copy of this run, optionally replacing its text.
     _text = self.text if _new_text is None else _new_text
     _result = _text_run(
@@ -161,22 +163,22 @@ class _paragraph(object):
     self.left_indent = max(0, int(_left_indent))  # User left paragraph indent in twips, separate from list indent.
     self.first_indent = int(_first_indent)  # User first-line indent offset in twips (signed).
 
-  def plain_text(self):
+  def _plain_text(self):
     #  Return the concatenated plain text of all runs in this paragraph (excluding list markers).
     _result = u"".join(_run.text for _run in self.runs)
     return _result
 
-  def length(self):
+  def _length(self):
     #  Return the total character count of this paragraph's content runs.
     _result = sum(len(_run.text) for _run in self.runs)
     return _result
 
-  def normalize_runs(self):
+  def _normalize(self):
     #  Merge adjacent runs with identical formatting and discard empty runs.
     _merged = []
     for _run in self.runs:
       if len(_run.text) > 0:
-        if _merged and _merged[-1].same_style(_run):
+        if _merged and _merged[-1]._same_style(_run):
           _merged[-1].text += _run.text
         else:
           _merged.append(_run)
@@ -184,18 +186,32 @@ class _paragraph(object):
 
 
 class _document_model(object):
+
   #  Store the complete structured document as an ordered list of paragraphs and runs.
 
   def __init__(self, _default_font="Sans", _default_size=11.0):
+    #  Initialize document defaults, paragraph list, page geometry in twips, and undo stacks.
     self.default_font = _default_font  # Base font family name for unstyled text.
     self.default_size = float(_default_size)  # Base point size for unstyled text.
+    self.paper_width = 11906  # A4 paper width in twips (210 mm / 595.3 pt).
+    self.paper_height = 16838  # A4 paper height in twips (297 mm / 841.9 pt).
+    self.margin_left = LEFT_MARGIN * 20  # Left page margin in twips (20 twips per pt).
+    self.margin_right = RIGHT_MARGIN * 20  # Right page margin in twips (20 twips per pt).
+    self.margin_top = TOP_MARGIN * 20  # Top page margin in twips (20 twips per pt).
+    self.margin_bottom = BOTTOM_MARGIN * 20  # Bottom page margin in twips (20 twips per pt).
     self.paragraphs = [_paragraph()]  # Always maintain at least one paragraph in the document.
     self.modified = False  # Track whether edits have occurred since last load or save.
     self._undo_stack = []  # Stack of (cloned_paragraphs, cursor_pos) snapshots.
     self._redo_stack = []  # Stack of undone (cloned_paragraphs, cursor_pos) snapshots.
 
-  def clear(self):
-    #  Reset the document back to a single empty default paragraph.
+  def _clear(self):
+    #  Reset the document and page geometry back to default A4 settings.
+    self.paper_width = 11906  # A4 paper width in twips (210 mm / 595.3 pt).
+    self.paper_height = 16838  # A4 paper height in twips (297 mm / 841.9 pt).
+    self.margin_left = LEFT_MARGIN * 20  # Left page margin in twips (20 twips per pt).
+    self.margin_right = RIGHT_MARGIN * 20  # Right page margin in twips (20 twips per pt).
+    self.margin_top = TOP_MARGIN * 20  # Top page margin in twips (20 twips per pt).
+    self.margin_bottom = BOTTOM_MARGIN * 20  # Bottom page margin in twips (20 twips per pt).
     self.paragraphs = [_paragraph()]
     self.modified = False
     self._undo_stack = []
@@ -205,7 +221,7 @@ class _document_model(object):
     #  Return a deep copy of self.paragraphs and all contained _text_run objects.
     _copies = []
     for _para in self.paragraphs:
-      _run_copies = [_run.clone() for _run in _para.runs]
+      _run_copies = [_run._clone() for _run in _para.runs]
       _copies.append(
         _paragraph(
           _para.align, _para.list_style, _para.list_start, _run_copies,
@@ -215,14 +231,14 @@ class _document_model(object):
     _result = _copies
     return _result
 
-  def push_undo(self, _cursor_pos=(0, 0)):
+  def _push_undo(self, _cursor_pos=(0, 0)):
     #  Save the current document paragraphs and cursor position onto the undo stack.
     self._undo_stack.append((self._clone_paragraphs(), _cursor_pos))
     if len(self._undo_stack) > 100:
       del self._undo_stack[0]
     self._redo_stack = []
 
-  def undo(self, _current_cursor=(0, 0)):
+  def _undo(self, _current_cursor=(0, 0)):
     #  Restore the previous snapshot from _undo_stack and return its cursor position (or None).
     _result = None
     if self._undo_stack:
@@ -233,7 +249,7 @@ class _document_model(object):
       _result = _pos
     return _result
 
-  def redo(self, _current_cursor=(0, 0)):
+  def _redo(self, _current_cursor=(0, 0)):
     #  Re-apply the most recently undone snapshot from _redo_stack and return its cursor (or None).
     _result = None
     if self._redo_stack:
@@ -244,17 +260,17 @@ class _document_model(object):
       _result = _pos
     return _result
 
-  def can_undo(self):
+  def _can_undo(self):
     #  Return True when at least one undo snapshot is available.
     _result = len(self._undo_stack) > 0
     return _result
 
-  def can_redo(self):
+  def _can_redo(self):
     #  Return True when at least one redo snapshot is available.
     _result = len(self._redo_stack) > 0
     return _result
 
-  def get_list_number(self, _para_index):
+  def _get_list_number(self, _para_index):
     #  Compute the 1-based sequence number for _para_index within its contiguous list block.
     _result = 1
     if 0 <= _para_index < len(self.paragraphs):
@@ -269,7 +285,7 @@ class _document_model(object):
         _result = _base_start + (_para_index - _first_index)
     return _result
 
-  def format_list_marker(self, _para_index):
+  def _format_list_marker(self, _para_index):
     #  Build the rendered marker prefix string (bullet, decimal, alphabetic, or Roman numeral).
     _result = u""
     if 0 <= _para_index < len(self.paragraphs):
@@ -278,7 +294,7 @@ class _document_model(object):
         #  Use Unicode bullet character (U+2022) followed by a tab to align with the text column.
         _result = _unichr(0x2022) + u"\t"
       elif _para.list_style != "none":
-        _num = self.get_list_number(_para_index)
+        _num = self._get_list_number(_para_index)
         if _para.list_style == "dec":
           _result = _unicode(_num) + u".\t"
         elif _para.list_style in ("lcltr", "ucltr"):
@@ -312,7 +328,7 @@ class _document_model(object):
           _result = _label + u".\t"
     return _result
 
-  def style_at(self, _para_index, _char_offset):
+  def _style_at(self, _para_index, _char_offset):
     #  Return an empty _text_run template matching the active character style at a position.
     _result = _text_run(u"", self.default_font, self.default_size)
     if 0 <= _para_index < len(self.paragraphs):
@@ -323,7 +339,7 @@ class _document_model(object):
         while _previous_index >= 0 and not self.paragraphs[_previous_index].runs:
           _previous_index -= 1
         if _previous_index >= 0:
-          _result = self.paragraphs[_previous_index].runs[-1].clone(u"")
+          _result = self.paragraphs[_previous_index].runs[-1]._clone(u"")
       else:
         _cursor = 0
         _chosen = _para.runs[0]
@@ -334,23 +350,23 @@ class _document_model(object):
             break
           _cursor = _end
           _chosen = _run
-        _result = _chosen.clone(u"")
+        _result = _chosen._clone(u"")
     return _result
 
-  def insert_text(self, _para_index, _char_offset, _text, _style_run=None):
+  def _insert_text(self, _para_index, _char_offset, _text, _style_run=None):
     #  Insert Unicode text (including newlines) into the model and return the new (para, offset) cursor.
     if not isinstance(_text, _unicode):
       _text = _text.decode("utf-8", errors="replace")
     _current_para = max(0, min(_para_index, len(self.paragraphs) - 1))
     _para = self.paragraphs[_current_para]
-    _current_offset = max(0, min(_char_offset, _para.length()))
+    _current_offset = max(0, min(_char_offset, _para._length()))
     _lines = _text.split(u"\n")
     for _line_index, _segment in enumerate(_lines):
       _para = self.paragraphs[_current_para]
       if len(_segment) > 0:
         #  Split the target run at _current_offset and insert the newly styled text segment.
-        _template = _style_run if _style_run is not None else self.style_at(_current_para, _current_offset)
-        _new_run = _template.clone(_segment)
+        _template = _style_run if _style_run is not None else self._style_at(_current_para, _current_offset)
+        _new_run = _template._clone(_segment)
         _updated_runs = []
         _pos = 0
         _inserted = False
@@ -359,10 +375,10 @@ class _document_model(object):
           if not _inserted and _current_offset <= _run_end:
             _split_at = _current_offset - _pos
             if _split_at > 0:
-              _updated_runs.append(_run.clone(_run.text[:_split_at]))
+              _updated_runs.append(_run._clone(_run.text[:_split_at]))
             _updated_runs.append(_new_run)
             if _split_at < len(_run.text):
-              _updated_runs.append(_run.clone(_run.text[_split_at:]))
+              _updated_runs.append(_run._clone(_run.text[_split_at:]))
             _inserted = True
           else:
             _updated_runs.append(_run)
@@ -370,7 +386,7 @@ class _document_model(object):
         if not _inserted:
           _updated_runs.append(_new_run)
         _para.runs = _updated_runs
-        _para.normalize_runs()
+        _para._normalize()
         _current_offset += len(_segment)
       if _line_index < len(_lines) - 1:
         #  Split the current paragraph at _current_offset to create a new paragraph below it.
@@ -385,11 +401,11 @@ class _document_model(object):
             _right_runs.append(_run)
           else:
             _cut = _current_offset - _pos
-            _left_runs.append(_run.clone(_run.text[:_cut]))
-            _right_runs.append(_run.clone(_run.text[_cut:]))
+            _left_runs.append(_run._clone(_run.text[:_cut]))
+            _right_runs.append(_run._clone(_run.text[_cut:]))
           _pos = _run_end
         _para.runs = _left_runs
-        _para.normalize_runs()
+        _para._normalize()
         #  Exit list mode in place when pressing Enter on an empty list paragraph.
         if _para.list_style != "none" and len(_left_runs) == 0 and len(_right_runs) == 0:
           _para.list_style = "none"
@@ -397,7 +413,7 @@ class _document_model(object):
           _current_offset = 0
         else:
           _new_para = _paragraph(_para.align, _para.list_style, 1, _right_runs)
-          _new_para.normalize_runs()
+          _new_para._normalize()
           self.paragraphs.insert(_current_para + 1, _new_para)
           _current_para += 1
           _current_offset = 0
@@ -406,7 +422,7 @@ class _document_model(object):
     _result = (_current_para, _current_offset)
     return _result
 
-  def delete_range(self, _start_para, _start_offset, _end_para, _end_offset):
+  def _delete_range(self, _start_para, _start_offset, _end_para, _end_offset):
     #  Remove all text and paragraph breaks between (_start_para, _start_offset) and (_end_para, _end_offset).
     if (_start_para, _start_offset) > (_end_para, _end_offset):
       _start_para, _start_offset, _end_para, _end_offset = _end_para, _end_offset, _start_para, _start_offset
@@ -414,11 +430,11 @@ class _document_model(object):
     _end_para = max(0, min(_end_para, len(self.paragraphs) - 1))
     _first = self.paragraphs[_start_para]
     _last = self.paragraphs[_end_para]
-    _start_offset = max(0, min(_start_offset, _first.length()))
-    _end_offset = max(0, min(_end_offset, _last.length()))
+    _start_offset = max(0, min(_start_offset, _first._length()))
+    _end_offset = max(0, min(_end_offset, _last._length()))
 
     if (_start_para + 1 == _end_para and _start_offset == 0 and _end_offset == 0
-        and _first.length() == 0 and _first.list_style == "none" and _last.list_style != "none"):
+        and _first._length() == 0 and _first.list_style == "none" and _last.list_style != "none"):
       #  Delete the empty line immediately above a list item so the list item moves up intact.
       del self.paragraphs[_start_para]
     else:
@@ -430,7 +446,7 @@ class _document_model(object):
         if _run_end <= _start_offset:
           _head_runs.append(_run)
         elif _pos < _start_offset:
-          _head_runs.append(_run.clone(_run.text[:_start_offset - _pos]))
+          _head_runs.append(_run._clone(_run.text[:_start_offset - _pos]))
         _pos = _run_end
       _tail_runs = []
       _pos = 0
@@ -439,10 +455,10 @@ class _document_model(object):
         if _pos >= _end_offset:
           _tail_runs.append(_run)
         elif _run_end > _end_offset:
-          _tail_runs.append(_run.clone(_run.text[_end_offset - _pos:]))
+          _tail_runs.append(_run._clone(_run.text[_end_offset - _pos:]))
         _pos = _run_end
       _first.runs = _head_runs + _tail_runs
-      _first.normalize_runs()
+      _first._normalize()
       if _end_para > _start_para:
         #  Delete any intermediate and trailing paragraphs spanned by the selection.
         del self.paragraphs[_start_para + 1 : _end_para + 1]
@@ -453,14 +469,14 @@ class _document_model(object):
     _result = (_start_para, _start_offset)
     return _result
 
-  def apply_run_style(self, _start_para, _start_offset, _end_para, _end_offset, **_attrs):
+  def _apply_run_style(self, _start_para, _start_offset, _end_para, _end_offset, **_attrs):
     #  Update character style attributes (font, size, bold, italic, underline, rgba) over a selection.
     if (_start_para, _start_offset) > (_end_para, _end_offset):
       _start_para, _start_offset, _end_para, _end_offset = _end_para, _end_offset, _start_para, _start_offset
     for _para_index in range(_start_para, _end_para + 1):
       _para = self.paragraphs[_para_index]
       _sel_from = _start_offset if _para_index == _start_para else 0
-      _sel_to = _end_offset if _para_index == _end_para else _para.length()
+      _sel_to = _end_offset if _para_index == _end_para else _para._length()
       if _sel_from >= _sel_to:
         continue
       _new_runs = []
@@ -472,21 +488,21 @@ class _document_model(object):
         else:
           #  Split partially covered runs so only the selected slice receives the new style.
           if _pos < _sel_from:
-            _new_runs.append(_run.clone(_run.text[:_sel_from - _pos]))
+            _new_runs.append(_run._clone(_run.text[:_sel_from - _pos]))
           _mid_from = max(_pos, _sel_from) - _pos
           _mid_to = min(_run_end, _sel_to) - _pos
-          _styled = _run.clone(_run.text[_mid_from:_mid_to])
+          _styled = _run._clone(_run.text[_mid_from:_mid_to])
           for _key, _val in _attrs.items():
             setattr(_styled, _key, _val)
           _new_runs.append(_styled)
           if _run_end > _sel_to:
-            _new_runs.append(_run.clone(_run.text[_sel_to - _pos:]))
+            _new_runs.append(_run._clone(_run.text[_sel_to - _pos:]))
         _pos = _run_end
       _para.runs = _new_runs
-      _para.normalize_runs()
+      _para._normalize()
     self.modified = True
 
-  def apply_paragraph_style(self, _start_para, _end_para, _align=None,
+  def _apply_paragraph_style(self, _start_para, _end_para, _align=None,
                             _list_style=None, _list_start=None,
                             _left_indent=None, _first_indent=None):
     #  Apply alignment, list properties, or user indentation across an inclusive paragraph range.
@@ -592,6 +608,18 @@ class _py_pad(Gtk.Window):
     self._buffer.connect("delete-range", self._on_buffer_delete_range)
     self._buffer.connect("mark-set", self._on_buffer_mark_set)
     self._textview.connect("key-press-event", self._on_textview_key_press)
+    self._textview.connect(
+      "cut-clipboard",
+      lambda _widget: (_widget.stop_emission_by_name("cut-clipboard"), self._on_cut(_widget))
+    )
+    self._textview.connect(
+      "copy-clipboard",
+      lambda _widget: (_widget.stop_emission_by_name("copy-clipboard"), self._on_copy(_widget))
+    )
+    self._textview.connect(
+      "paste-clipboard",
+      lambda _widget: (_widget.stop_emission_by_name("paste-clipboard"), self._on_paste(_widget))
+    )
 
     _page_box.pack_start(self._textview, False, False, 0)
     self._scrolled.add(_page_box)
@@ -625,6 +653,23 @@ class _py_pad(Gtk.Window):
       _provider,
       Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION
     )
+
+  def _apply_page_geometry(self):
+    #  Resize the editor sheet and margins at 96 DPI from self._model twip dimensions.
+    _pixels_per_twip = 96.0 / 1440.0
+    _sheet_width = max(200, int(round(float(self._model.paper_width) * _pixels_per_twip)))
+    _sheet_height = max(200, int(round(float(self._model.paper_height) * _pixels_per_twip)))
+    _left_pixels = max(0, int(round(float(self._model.margin_left) * _pixels_per_twip)))
+    _right_pixels = max(0, int(round(float(self._model.margin_right) * _pixels_per_twip)))
+    _top_pixels = max(0, int(round(float(self._model.margin_top) * _pixels_per_twip)))
+    _bottom_pixels = max(0, int(round(float(self._model.margin_bottom) * _pixels_per_twip)))
+    self._textview.set_size_request(_sheet_width, _sheet_height)
+    self._textview.set_left_margin(_left_pixels)
+    self._textview.set_right_margin(_right_pixels)
+    self._textview.set_top_margin(_top_pixels)
+    self._textview.set_bottom_margin(_bottom_pixels)
+    _result = (_sheet_width, _sheet_height)
+    return _result
 
   def _make_menu_item(self, _label, _icon_source=None, _accel=None):
     #  Build a Gtk.ImageMenuItem from a theme icon name or GdkPixbuf, honoring gtk-menu-images.
@@ -757,7 +802,6 @@ class _py_pad(Gtk.Window):
     _toolbar = Gtk.Toolbar()
     _toolbar.set_style(Gtk.ToolbarStyle.ICONS)
 
-    #  Read the theme-applied Gtk.IconSize and pixel dimension for the list style thumbnails.
     _icon_size = _toolbar.get_icon_size()
     if not isinstance(_icon_size, Gtk.IconSize) or _icon_size == Gtk.IconSize.INVALID:
       _icon_size = Gtk.IconSize.LARGE_TOOLBAR
@@ -773,6 +817,9 @@ class _py_pad(Gtk.Window):
       ("document-save", "Save", self._on_save),
       ("document-print", "Print", self._on_print),
       (None, None, None),
+      ("edit-undo", "Undo", self._on_undo),
+      ("edit-redo", "Redo", self._on_redo),
+      (None, None, None),
       ("edit-cut", "Cut", self._on_cut),
       ("edit-copy", "Copy", self._on_copy),
       ("edit-paste", "Paste", self._on_paste),
@@ -780,23 +827,29 @@ class _py_pad(Gtk.Window):
       ("edit-find", "Find", self._on_find_dialog)
     ]:
       if _icon is None:
-        _spacer_font = Gtk.SeparatorToolItem()
-        _spacer_font.set_draw(False)
-        _spacer_font.set_size_request(5, -1)  # Force 5px gap.
-        _toolbar.insert(_spacer_font, -1)
+        _spacer_item = Gtk.SeparatorToolItem()
+        _spacer_item.set_draw(False)
+        _spacer_item.set_size_request(5, -1)
+        _toolbar.insert(_spacer_item, -1)
 
-        _toolbar.insert(Gtk.SeparatorToolItem(), -1)  # Visible vertical bar.
+        _toolbar.insert(Gtk.SeparatorToolItem(), -1)
 
-        _spacer_font = Gtk.SeparatorToolItem()
-        _spacer_font.set_draw(False)
-        _spacer_font.set_size_request(5, -1)  # Force 5px gap.
-        _toolbar.insert(_spacer_font, -1)
+        _spacer_item = Gtk.SeparatorToolItem()
+        _spacer_item.set_draw(False)
+        _spacer_item.set_size_request(5, -1)
+        _toolbar.insert(_spacer_item, -1)
       else:
-        _btn = Gtk.ToolButton()
-        _btn.set_icon_name(_icon)
-        _btn.set_tooltip_text(_tip)
-        _btn.connect("clicked", _callback)
-        _toolbar.insert(_btn, -1)
+        _button = Gtk.ToolButton()
+        _button.set_icon_name(_icon)
+        _button.set_tooltip_text(_tip)
+        _button.connect("clicked", _callback)
+        if _icon == "edit-undo":
+          self._button_undo = _button
+          _button.set_sensitive(False)
+        elif _icon == "edit-redo":
+          self._button_redo = _button
+          _button.set_sensitive(False)
+        _toolbar.insert(_button, -1)
 
     _result = _toolbar
     return _result
@@ -950,8 +1003,8 @@ class _py_pad(Gtk.Window):
       _rgba = (round(_colour.red, 4), round(_colour.green, 4), round(_colour.blue, 4), round(_colour.alpha, 4))
       _start_pos, _end_pos = self._get_model_selection()
       if _start_pos != _end_pos:
-        self._model.push_undo(_start_pos)
-        self._model.apply_run_style(*(_start_pos + _end_pos), rgba=_rgba)
+        self._model._push_undo(_start_pos)
+        self._model._apply_run_style(*(_start_pos + _end_pos), rgba=_rgba)
         self._sync_view_from_model(_start_pos, _end_pos)
       else:
         _style = self._active_style()
@@ -1053,7 +1106,7 @@ class _py_pad(Gtk.Window):
     else:
       _para_index = max(0, min(_line, len(self._para_line_map) - 1))
       _marker_len = self._para_line_map[_para_index][1]
-      _para_len = self._model.paragraphs[_para_index].length()
+      _para_len = self._model.paragraphs[_para_index]._length()
       #  Clamp offsets inside the non-editable list marker prefix to content offset 0.
       _content_offset = max(0, min(_line_offset - _marker_len, _para_len))
       _result = (_para_index, _content_offset)
@@ -1063,7 +1116,7 @@ class _py_pad(Gtk.Window):
     #  Convert a model (_para_index, _char_offset) into a valid Gtk.TextIter in the buffer.
     _safe_para = max(0, min(_para_index, len(self._model.paragraphs) - 1))
     _marker_len = self._para_line_map[_safe_para][1] if _safe_para < len(self._para_line_map) else 0
-    _safe_offset = max(0, min(_char_offset, self._model.paragraphs[_safe_para].length()))
+    _safe_offset = max(0, min(_char_offset, self._model.paragraphs[_safe_para]._length()))
     _res = self._buffer.get_iter_at_line_offset(_safe_para, _marker_len + _safe_offset)
     if isinstance(_res, tuple):
       _ok, _text_iter = _res
@@ -1091,7 +1144,8 @@ class _py_pad(Gtk.Window):
     return _result
 
   def _sync_view_from_model(self, _cursor_pos=None, _sel_bound_pos=None):
-    #  Rebuild the Gtk.TextBuffer display from self._model while preserving scroll, cursor, and indents.
+    #  Rebuild the Gtk.TextBuffer display from self._model while preserving scroll, cursor, and page size.
+    self._apply_page_geometry()
     _vertical_adjust = self._scrolled.get_vadjustment()
     _vertical_position = _vertical_adjust.get_value() if _vertical_adjust is not None else 0.0
     self._syncing_view = True
@@ -1101,11 +1155,10 @@ class _py_pad(Gtk.Window):
       _tag_table = self._buffer.get_tag_table()
       for _para_index, _para in enumerate(self._model.paragraphs):
         _line_start_off = self._buffer.get_char_count()
-        _marker = self._model.format_list_marker(_para_index)
+        _marker = self._model._format_list_marker(_para_index)
         _marker_len = len(_marker)
         self._para_line_map.append((_line_start_off, _marker_len))
 
-        #  Insert protected non-editable list marker prefix when paragraph belongs to a list.
         if _marker_len > 0:
           _insert_iter = self._buffer.get_end_iter()
           _marker_tags = [_tag_table.lookup("list_marker")]
@@ -1114,11 +1167,10 @@ class _py_pad(Gtk.Window):
           elif _cursor_pos is not None and _cursor_pos[0] == _para_index and self._pending_style is not None:
             _marker_run = self._pending_style
           else:
-            _marker_run = self._model.style_at(_para_index, 0)
+            _marker_run = self._model._style_at(_para_index, 0)
           _marker_tags.extend(self._get_run_tags(_marker_run))
           self._buffer.insert_with_tags(_insert_iter, _marker, *_marker_tags)
 
-        #  Insert each formatted _text_run sequentially into the paragraph line.
         for _run in _para.runs:
           if len(_run.text) > 0:
             _insert_iter = self._buffer.get_end_iter()
@@ -1129,7 +1181,6 @@ class _py_pad(Gtk.Window):
           _insert_iter = self._buffer.get_end_iter()
           self._buffer.insert(_insert_iter, "\n")
 
-        #  Apply paragraph-level alignment, list hanging indent, and user indentation tags.
         _line_res = self._buffer.get_iter_at_line(_para_index)
         _para_start_iter = _line_res[1] if isinstance(_line_res, tuple) else _line_res
         _para_end_iter = _para_start_iter.copy()
@@ -1139,21 +1190,17 @@ class _py_pad(Gtk.Window):
         if _align_tag is not None:
           self._buffer.apply_tag(_align_tag, _para_start_iter, _para_end_iter)
 
+        _left_margin_px = int(round(float(self._model.margin_left) * (96.0 / 1440.0)))
         _user_left_px = int(round(_para.left_indent / 20.0))
         _user_first_px = int(round(_para.first_indent / 20.0))
-        if _para.list_style != "none":
-          self._buffer.apply_tag(_tag_table.lookup("list_indent"), _para_start_iter, _para_end_iter)
-          _total_left_px = LEFT_MARGIN + _user_left_px
-          _total_first_px = -36 + _user_first_px
-        else:
-          _total_left_px = LEFT_MARGIN + _user_left_px
-          _total_first_px = _user_first_px
-
-        if _user_left_px != 0 or _user_first_px != 0:
-          _indent_key = ("indent", _total_left_px, _total_first_px, _para.list_style != "none")
+        _is_list = _para.list_style != "none"
+        if _is_list or _user_left_px != 0 or _user_first_px != 0:
+          _total_left_px = _left_margin_px + _user_left_px
+          _total_first_px = (-36 + _user_first_px) if _is_list else _user_first_px
+          _indent_key = ("indent", _total_left_px, _total_first_px, _is_list)
           _indent_tag = self._tag_cache.get(_indent_key)
           if _indent_tag is None:
-            if _para.list_style != "none":
+            if _is_list:
               _tabs = Pango.TabArray.new(1, True)
               _tabs.set_tab(0, Pango.TabAlign.LEFT, 36)
               _indent_tag = self._buffer.create_tag(
@@ -1166,7 +1213,6 @@ class _py_pad(Gtk.Window):
             self._tag_cache[_indent_key] = _indent_tag
           self._buffer.apply_tag(_indent_tag, _para_start_iter, _para_end_iter)
 
-      #  Restore the selection or caret position in the newly rendered buffer.
       if _cursor_pos is not None:
         _insert_iter = self._model_pos_to_iter(*_cursor_pos)
         if _sel_bound_pos is not None and _sel_bound_pos != _cursor_pos:
@@ -1202,16 +1248,16 @@ class _py_pad(Gtk.Window):
         _text = _text.decode("utf-8", errors="replace")
       if self._buffer.get_has_selection():
         _start_pos, _end_pos = self._get_model_selection()
-        self._model.push_undo(_start_pos)
-        _insert_para, _insert_offset = self._model.delete_range(*(_start_pos + _end_pos))
+        self._model._push_undo(_start_pos)
+        _insert_para, _insert_offset = self._model._delete_range(*(_start_pos + _end_pos))
       else:
         _insert_para, _insert_offset = self._iter_to_model_pos(_location)
-        self._model.push_undo((_insert_para, _insert_offset))
-      _style = self._pending_style if self._pending_style is not None else self._model.style_at(_insert_para, _insert_offset)
-      _new_pos = self._model.insert_text(_insert_para, _insert_offset, _text, _style)
+        self._model._push_undo((_insert_para, _insert_offset))
+      _style = self._pending_style if self._pending_style is not None else self._model._style_at(_insert_para, _insert_offset)
+      _new_pos = self._model._insert_text(_insert_para, _insert_offset, _text, _style)
       #  Preserve the active character style across a trailing newline into an empty paragraph.
-      if _text.endswith(u"\n") and self._model.paragraphs[_new_pos[0]].length() == 0:
-        self._pending_style = _style.clone(u"")
+      if _text.endswith(u"\n") and self._model.paragraphs[_new_pos[0]]._length() == 0:
+        self._pending_style = _style._clone(u"")
       else:
         self._pending_style = None
       self._schedule_view_sync(_new_pos, _new_pos)
@@ -1224,7 +1270,7 @@ class _py_pad(Gtk.Window):
       _end_pos = self._iter_to_model_pos(_end)
       if _start_pos > _end_pos:
         _start_pos, _end_pos = _end_pos, _start_pos
-      self._model.push_undo(_end_pos)
+      self._model._push_undo(_end_pos)
 
       _start_line_off = _start.get_line_offset()
       _para_index = _start_pos[0]
@@ -1232,15 +1278,15 @@ class _py_pad(Gtk.Window):
 
       if _start_pos == _end_pos and _start_line_off <= _marker_len:
         if self._model.paragraphs[_para_index].list_style != "none":
-          self._model.apply_paragraph_style(_para_index, _para_index, _list_style="none")
+          self._model._apply_paragraph_style(_para_index, _para_index, _list_style="none")
           _new_pos = (_para_index, 0)
         elif _para_index > 0:
-          _prev_len = self._model.paragraphs[_para_index - 1].length()
-          _new_pos = self._model.delete_range(_para_index - 1, _prev_len, _para_index, 0)
+          _prev_len = self._model.paragraphs[_para_index - 1]._length()
+          _new_pos = self._model._delete_range(_para_index - 1, _prev_len, _para_index, 0)
         else:
           _new_pos = (0, 0)
       else:
-        _new_pos = self._model.delete_range(_start_pos[0], _start_pos[1], _end_pos[0], _end_pos[1])
+        _new_pos = self._model._delete_range(_start_pos[0], _start_pos[1], _end_pos[0], _end_pos[1])
 
       self._pending_style = None
       self._schedule_view_sync(_new_pos, _new_pos)
@@ -1248,10 +1294,10 @@ class _py_pad(Gtk.Window):
   def _active_style(self):
     #  Return the pending typing style or the character style under the active caret.
     if self._pending_style is not None:
-      _result = self._pending_style.clone(u"")
+      _result = self._pending_style._clone(u"")
     else:
       _start_pos, _ = self._get_model_selection()
-      _result = self._model.style_at(*_start_pos)
+      _result = self._model._style_at(*_start_pos)
     return _result
 
   def _toggle_char_attr(self, _attr, _value):
@@ -1260,8 +1306,8 @@ class _py_pad(Gtk.Window):
       return
     _start_pos, _end_pos = self._get_model_selection()
     if _start_pos != _end_pos:
-      self._model.push_undo(_start_pos)
-      self._model.apply_run_style(*(_start_pos + _end_pos), **{_attr: _value})
+      self._model._push_undo(_start_pos)
+      self._model._apply_run_style(*(_start_pos + _end_pos), **{_attr: _value})
       self._sync_view_from_model(_start_pos, _end_pos)
     else:
       _style = self._active_style()
@@ -1276,8 +1322,8 @@ class _py_pad(Gtk.Window):
     if _family:
       _start_pos, _end_pos = self._get_model_selection()
       if _start_pos != _end_pos:
-        self._model.push_undo(_start_pos)
-        self._model.apply_run_style(*(_start_pos + _end_pos), font=_family)
+        self._model._push_undo(_start_pos)
+        self._model._apply_run_style(*(_start_pos + _end_pos), font=_family)
         self._sync_view_from_model(_start_pos, _end_pos)
       else:
         _style = self._active_style()
@@ -1293,8 +1339,8 @@ class _py_pad(Gtk.Window):
       _size = float(_size_txt)
       _start_pos, _end_pos = self._get_model_selection()
       if _start_pos != _end_pos:
-        self._model.push_undo(_start_pos)
-        self._model.apply_run_style(*(_start_pos + _end_pos), size=_size)
+        self._model._push_undo(_start_pos)
+        self._model._apply_run_style(*(_start_pos + _end_pos), size=_size)
         self._sync_view_from_model(_start_pos, _end_pos)
       else:
         _style = self._active_style()
@@ -1306,17 +1352,17 @@ class _py_pad(Gtk.Window):
     if self._updating_toolbar or not _widget.get_active():
       return
     _start_pos, _end_pos = self._get_model_selection()
-    self._model.push_undo(_start_pos)
-    self._model.apply_paragraph_style(_start_pos[0], _end_pos[0], _align=_align)
+    self._model._push_undo(_start_pos)
+    self._model._apply_paragraph_style(_start_pos[0], _end_pos[0], _align=_align)
     self._sync_view_from_model(_start_pos, _end_pos)
 
   def _toggle_list(self, _list_style):
     #  Toggle a list style on or off across the currently selected paragraphs.
     _start_pos, _end_pos = self._get_model_selection()
-    self._model.push_undo(_start_pos)
+    self._model._push_undo(_start_pos)
     _cur = self._model.paragraphs[_start_pos[0]].list_style
     _next = "none" if _cur == _list_style else _list_style
-    self._model.apply_paragraph_style(_start_pos[0], _end_pos[0], _list_style=_next, _list_start=1)
+    self._model._apply_paragraph_style(_start_pos[0], _end_pos[0], _list_style=_next, _list_start=1)
     self._sync_view_from_model(_start_pos, _end_pos)
 
   def _on_list_combo_changed(self, _widget):
@@ -1328,17 +1374,25 @@ class _py_pad(Gtk.Window):
       _model = _widget.get_model()
       _code = _model.get_value(_tree_iter, 0)
       _start_pos, _end_pos = self._get_model_selection()
-      self._model.push_undo(_start_pos)
-      self._model.apply_paragraph_style(_start_pos[0], _end_pos[0], _list_style=_code, _list_start=1)
+      self._model._push_undo(_start_pos)
+      self._model._apply_paragraph_style(_start_pos[0], _end_pos[0], _list_style=_code, _list_start=1)
       self._sync_view_from_model(_start_pos, _end_pos)
 
   def _on_textview_key_press(self, _widget, _event):
-    #  Handle Backspace, Delete, and Left arrow across protected list markers.
+    #  Delete selections in one model step and handle Backspace, Delete, and Left across markers.
     _handled = False
     _keyval = _event.keyval
     _shift_held = bool(_event.state & Gdk.ModifierType.SHIFT_MASK)
     _bounds = self._buffer.get_selection_bounds()
-    if _keyval in (Gdk.KEY_BackSpace, Gdk.KEY_Delete, Gdk.KEY_Left) and len(_bounds) != 2:
+    if _keyval in (Gdk.KEY_BackSpace, Gdk.KEY_Delete) and len(_bounds) == 2:
+      _start_pos, _end_pos = self._get_model_selection()
+      if _start_pos != _end_pos:
+        self._model._push_undo(_start_pos)
+        _new_pos = self._model._delete_range(*(_start_pos + _end_pos))
+        self._pending_style = None
+        self._sync_view_from_model(_new_pos, _new_pos)
+      _handled = True
+    elif _keyval in (Gdk.KEY_BackSpace, Gdk.KEY_Delete, Gdk.KEY_Left) and len(_bounds) != 2:
       _insert_iter = self._buffer.get_iter_at_mark(self._buffer.get_insert())
       _para_index = _insert_iter.get_line()
       if 0 <= _para_index < len(self._model.paragraphs):
@@ -1349,38 +1403,38 @@ class _py_pad(Gtk.Window):
         if _keyval == Gdk.KEY_Left and not _shift_held and _marker_len > 0 and _line_offset <= _marker_len:
           if _para_index > 0:
             #  Wrap Left arrow from start of list item text to end of previous paragraph.
-            _prev_len = self._model.paragraphs[_para_index - 1].length()
+            _prev_len = self._model.paragraphs[_para_index - 1]._length()
             _target_iter = self._model_pos_to_iter(_para_index - 1, _prev_len)
             self._buffer.place_cursor(_target_iter)
           _handled = True
         elif _keyval == Gdk.KEY_BackSpace and _para.list_style != "none" and _line_offset <= _marker_len:
-          self._model.push_undo((_para_index, 0))
+          self._model._push_undo((_para_index, 0))
           if _para_index == 0:
             #  At the very top of the document, Backspace removes the list marker.
-            self._model.apply_paragraph_style(0, 0, _list_style="none")
+            self._model._apply_paragraph_style(0, 0, _list_style="none")
             self._sync_view_from_model((0, 0), (0, 0))
           else:
             _prev_para = self._model.paragraphs[_para_index - 1]
-            if _prev_para.length() == 0 and _prev_para.list_style == "none":
+            if _prev_para._length() == 0 and _prev_para.list_style == "none":
               #  If the line above is blank, delete the blank line and shift this list item up.
               del self._model.paragraphs[_para_index - 1]
               self._model.modified = True
               self._sync_view_from_model((_para_index - 1, 0), (_para_index - 1, 0))
             else:
               #  Otherwise remove the marker and newline, appending text to the previous paragraph.
-              _new_pos = self._model.delete_range(_para_index - 1, _prev_para.length(), _para_index, 0)
+              _new_pos = self._model._delete_range(_para_index - 1, _prev_para._length(), _para_index, 0)
               self._sync_view_from_model(_new_pos, _new_pos)
           _handled = True
-        elif _keyval == Gdk.KEY_Delete and _off == _para.length() and _para_index + 1 < len(self._model.paragraphs):
+        elif _keyval == Gdk.KEY_Delete and _off == _para._length() and _para_index + 1 < len(self._model.paragraphs):
           _next_para = self._model.paragraphs[_para_index + 1]
           if _next_para.list_style != "none":
-            self._model.push_undo((_para_index, _off))
-            if _para.length() == 0 and _para.list_style == "none":
+            self._model._push_undo((_para_index, _off))
+            if _para._length() == 0 and _para.list_style == "none":
               del self._model.paragraphs[_para_index]
               self._model.modified = True
               self._sync_view_from_model((_para_index, 0), (_para_index, 0))
             else:
-              _new_pos = self._model.delete_range(_para_index, _off, _para_index + 1, 0)
+              _new_pos = self._model._delete_range(_para_index, _off, _para_index + 1, 0)
               self._sync_view_from_model(_new_pos, _new_pos)
             _handled = True
     _result = _handled
@@ -1428,64 +1482,73 @@ class _py_pad(Gtk.Window):
       self._sync_toolbar_to_cursor()
 
   def _sync_toolbar_to_cursor(self):
-    #  Synchronize all formatting toolbar widgets to reflect the active run and paragraph style.
+    #  Synchronize toolbar controls and undo/redo menu and button sensitivity with the caret.
+    _can_undo = self._model._can_undo()
+    _can_redo = self._model._can_redo()
+    if getattr(self, "_menu_undo", None) is not None:
+      self._menu_undo.set_sensitive(_can_undo)
+    if getattr(self, "_menu_redo", None) is not None:
+      self._menu_redo.set_sensitive(_can_redo)
+    if getattr(self, "_button_undo", None) is not None:
+      self._button_undo.set_sensitive(_can_undo)
+    if getattr(self, "_button_redo", None) is not None:
+      self._button_redo.set_sensitive(_can_redo)
+
+    _cursor_pos, _ = self._get_model_selection()
+    _active_style = (
+      self._pending_style
+      if self._pending_style is not None
+      else self._model._style_at(*_cursor_pos)
+    )
+    _para = self._model.paragraphs[_cursor_pos[0]]
+
     self._updating_toolbar = True
     try:
-      _start_pos, _ = self._get_model_selection()
-      _style = self._active_style()
-      _para = self._model.paragraphs[_start_pos[0]]
+      self._button_bold.set_active(_active_style.bold)
+      self._button_italic.set_active(_active_style.italic)
+      self._button_underline.set_active(_active_style.underline)
 
-      #  Update Bold, Italic, and Underline toggle states.
-      self._button_bold.set_active(_style.bold)
-      self._button_italic.set_active(_style.italic)
-      self._button_underline.set_active(_style.underline)
-
-      #  Select matching font family in _font_combo if present.
       _font_model = self._font_combo.get_model()
-      for _index, _row in enumerate(_font_model):
-        if _row[0] == _style.font:
-          self._font_combo.set_active(_index)
-          break
+      _font_count = len(_font_model) if _font_model is not None else 0
+      _font_index = 0
+      _font_matched = False
+      while _font_index < _font_count and not _font_matched:
+        _row_font = _font_model[_font_index][0]
+        if _row_font.lower() == _active_style.font.lower():
+          self._font_combo.set_active(_font_index)
+          _font_matched = True
+        _font_index += 1
 
-      #  Select matching font size in _size_combo if present.
+      _size_label = format(int(round(_active_style.size)), "d")
       _size_model = self._size_combo.get_model()
-      _target_size = str(int(_style.size)) if _style.size.is_integer() else str(_style.size)
-      for _index, _row in enumerate(_size_model):
-        if _row[0] == _target_size:
-          self._size_combo.set_active(_index)
-          break
+      _size_count = len(_size_model) if _size_model is not None else 0
+      _size_index = 0
+      _size_matched = False
+      while _size_index < _size_count and not _size_matched:
+        if _size_model[_size_index][0] == _size_label:
+          self._size_combo.set_active(_size_index)
+          _size_matched = True
+        _size_index += 1
 
-      #  Track active foreground colour for the colour dialog.
-      _rgba = Gdk.RGBA()
-      if _style.rgba is not None:
-        _rgba.red, _rgba.green, _rgba.blue, _rgba.alpha = _style.rgba
-      else:
-        _rgba.red, _rgba.green, _rgba.blue, _rgba.alpha = (0.0, 0.0, 0.0, 1.0)
-      self._current_rgba = _rgba
+      if _para.align in self._align_buttons:
+        self._align_buttons[_para.align].set_active(True)
 
-      #  Activate the radio button matching the current paragraph's alignment.
-      _align_btn = self._align_buttons.get(_para.align)
-      if _align_btn is not None:
-        _align_btn.set_active(True)
-
-      #  Select the current paragraph's list style in _list_combo.
       _list_model = self._list_combo.get_model()
-      for _index, _row in enumerate(_list_model):
-        if _row[0] == _para.list_style:
-          self._list_combo.set_active(_index)
-          break
+      _list_count = len(_list_model) if _list_model is not None else 0
+      _list_index = 0
+      _list_matched = False
+      while _list_index < _list_count and not _list_matched:
+        if _list_model[_list_index][0] == _para.list_style:
+          self._list_combo.set_active(_list_index)
+          _list_matched = True
+        _list_index += 1
     finally:
       self._updating_toolbar = False
-    if hasattr(self, "_menu_undo"):
-      self._menu_undo.set_sensitive(self._model.can_undo())
-    if hasattr(self, "_menu_redo"):
-      self._menu_redo.set_sensitive(self._model.can_redo())
-
 
   def _on_undo(self, _widget=None):
     #  Revert the document to the previous undo snapshot and re-render the view.
     _current_pos, _ = self._get_model_selection()
-    _restored_pos = self._model.undo(_current_pos)
+    _restored_pos = self._model._undo(_current_pos)
     if _restored_pos is not None:
       self._pending_style = None
       self._sync_view_from_model(_restored_pos, _restored_pos)
@@ -1493,7 +1556,7 @@ class _py_pad(Gtk.Window):
   def _on_redo(self, _widget=None):
     #  Re-apply the next snapshot from the redo stack and re-render the view.
     _current_pos, _ = self._get_model_selection()
-    _restored_pos = self._model.redo(_current_pos)
+    _restored_pos = self._model._redo(_current_pos)
     if _restored_pos is not None:
       self._pending_style = None
       self._sync_view_from_model(_restored_pos, _restored_pos)
@@ -1503,42 +1566,120 @@ class _py_pad(Gtk.Window):
     self._on_copy(_widget)
     _start_pos, _end_pos = self._get_model_selection()
     if _start_pos != _end_pos:
-      self._model.push_undo(_start_pos)
-      _new_pos = self._model.delete_range(*(_start_pos + _end_pos))
+      self._model._push_undo(_start_pos)
+      _new_pos = self._model._delete_range(*(_start_pos + _end_pos))
       self._sync_view_from_model(_new_pos, _new_pos)
 
   def _on_copy(self, _widget):
-    #  Copy the selected plain text (excluding list markers) to the system clipboard.
+    #  Copy selected paragraph metadata, styled run slices, and plain text to the clipboard.
     _start_pos, _end_pos = self._get_model_selection()
     if _start_pos != _end_pos:
-      _chunks = []
+      _plain_chunks = []
+      _styled_paragraphs = []
       for _para_index in range(_start_pos[0], _end_pos[0] + 1):
-        _txt = self._model.paragraphs[_para_index].plain_text()
-        _from = _start_pos[1] if _para_index == _start_pos[0] else 0
-        _to = _end_pos[1] if _para_index == _end_pos[0] else len(_txt)
-        _chunks.append(_txt[_from:_to])
-      _clip = Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD)
-      _clip.set_text(u"\n".join(_chunks), -1)
+        _paragraph_item = self._model.paragraphs[_para_index]
+        _paragraph_text = _paragraph_item._plain_text()
+        _slice_from = _start_pos[1] if _para_index == _start_pos[0] else 0
+        _slice_to = _end_pos[1] if _para_index == _end_pos[0] else len(_paragraph_text)
+        _plain_chunks.append(_paragraph_text[_slice_from:_slice_to])
+
+        _copied_runs = []
+        _run_cursor = 0
+        for _run in _paragraph_item.runs:
+          _run_end = _run_cursor + len(_run.text)
+          _overlap_start = max(_slice_from, _run_cursor)
+          _overlap_end = min(_slice_to, _run_end)
+          if _overlap_start < _overlap_end:
+            _segment = _run.text[_overlap_start - _run_cursor:_overlap_end - _run_cursor]
+            _copied_runs.append(_run._clone(_segment))
+          _run_cursor = _run_end
+        _para_meta = {
+          "align": _paragraph_item.align,
+          "list_style": _paragraph_item.list_style,
+          "list_start": _paragraph_item.list_start,
+          "left_indent": _paragraph_item.left_indent,
+          "first_indent": _paragraph_item.first_indent,
+          "runs": _copied_runs
+        }
+        _styled_paragraphs.append(_para_meta)
+
+      _plain_text = u"\n".join(_plain_chunks)
+      self._clipboard_text = _plain_text
+      self._clipboard_runs = _styled_paragraphs
+      _clipboard = Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD)
+      _clipboard.set_text(_plain_text, -1)
 
   def _on_paste(self, _widget):
-    #  Paste plain text from the system clipboard into the document model at the cursor.
-    _clip = Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD)
-    _text = _clip.wait_for_text()
-    if _text:
+    #  Paste paragraph metadata and styled run slices on internal copy, or plain text externally.
+    _clipboard = Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD)
+    _clipboard_text = _clipboard.wait_for_text()
+    if _clipboard_text:
+      if not isinstance(_clipboard_text, _unicode):
+        _clipboard_text = _clipboard_text.decode("utf-8", errors="replace")
+      _normalized_clipboard = _clipboard_text.replace(u"\r\n", u"\n").replace(u"\r", u"\n")
       _start_pos, _end_pos = self._get_model_selection()
-      self._model.push_undo(_start_pos)
+      self._model._push_undo(_start_pos)
       if _start_pos != _end_pos:
-        _insert_para, _insert_offset = self._model.delete_range(*(_start_pos + _end_pos))
+        _insert_para, _insert_offset = self._model._delete_range(*(_start_pos + _end_pos))
       else:
         _insert_para, _insert_offset = _start_pos
-      _new_pos = self._model.insert_text(_insert_para, _insert_offset, _text, self._pending_style)
+
+      _cached_text = getattr(self, "_clipboard_text", None)
+      _cached_paragraphs = getattr(self, "_clipboard_runs", None)
+      if _cached_text is not None:
+        _normalized_cached = _cached_text.replace(u"\r\n", u"\n").replace(u"\r", u"\n")
+      else:
+        _normalized_cached = None
+
+      if _cached_paragraphs is not None and _normalized_cached == _normalized_clipboard:
+        _target_was_empty = self._model.paragraphs[_insert_para]._length() == 0
+        _cursor_para = _insert_para
+        _cursor_offset = _insert_offset
+        for _slice_index, _para_meta in enumerate(_cached_paragraphs):
+          if _slice_index > 0:
+            _cursor_para, _cursor_offset = self._model._insert_text(
+              _cursor_para, _cursor_offset, u"\n", self._pending_style
+            )
+          if _slice_index > 0 or _target_was_empty or len(_cached_paragraphs) > 1:
+            _target_para = self._model.paragraphs[_cursor_para]
+            _target_para.align = _para_meta["align"]
+            _target_para.list_style = _para_meta["list_style"]
+            _target_para.list_start = _para_meta["list_start"]
+            _target_para.left_indent = _para_meta["left_indent"]
+            _target_para.first_indent = _para_meta["first_indent"]
+          for _run in _para_meta["runs"]:
+            if len(_run.text) > 0:
+              _cursor_para, _cursor_offset = self._model._insert_text(
+                _cursor_para, _cursor_offset, _run.text, _run._clone(u"")
+              )
+        _new_pos = (_cursor_para, _cursor_offset)
+      else:
+        _new_pos = self._model._insert_text(
+          _insert_para, _insert_offset, _normalized_clipboard, self._pending_style
+        )
+
+      self._pending_style = None
+      self._sync_view_from_model(_new_pos, _new_pos)
+
+  def _on_paste_text(self, _widget):
+    #  Paste plain text from the system clipboard into the document model at the cursor.
+    _clipboard = Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD)
+    _clipboard_text = _clipboard.wait_for_text()
+    if _clipboard_text:
+      _start_pos, _end_pos = self._get_model_selection()
+      self._model._push_undo(_start_pos)
+      if _start_pos != _end_pos:
+        _insert_para, _insert_offset = self._model._delete_range(*(_start_pos + _end_pos))
+      else:
+        _insert_para, _insert_offset = _start_pos
+      _new_pos = self._model._insert_text(_insert_para, _insert_offset, _clipboard_text, self._pending_style)
       self._pending_style = None
       self._sync_view_from_model(_new_pos, _new_pos)
 
   def _on_select_all(self, _widget):
     #  Select from the start of paragraph 0 to the end of the last paragraph.
     _last_index = len(self._model.paragraphs) - 1
-    _last_len = self._model.paragraphs[_last_index].length()
+    _last_len = self._model.paragraphs[_last_index]._length()
     self._sync_view_from_model((0, 0), (_last_index, _last_len))
 
   def _on_find_dialog(self, _widget):
@@ -1563,7 +1704,7 @@ class _py_pad(Gtk.Window):
         _total = len(self._model.paragraphs)
         for _step in range(_total + 1):
           _para_index = (_current_end[0] + _step) % _total
-          _txt = self._model.paragraphs[_para_index].plain_text()
+          _txt = self._model.paragraphs[_para_index]._plain_text()
           _from = _current_end[1] if _step == 0 else 0
           _hit = _txt.find(_query, _from)
           if _hit >= 0:
@@ -1588,8 +1729,8 @@ class _py_pad(Gtk.Window):
         _italic = _font_desc.get_style() != Pango.Style.NORMAL
         _start_pos, _end_pos = self._get_model_selection()
         if _start_pos != _end_pos:
-          self._model.push_undo(_start_pos)
-          self._model.apply_run_style(*(_start_pos + _end_pos), font=_family, size=_size, bold=_bold, italic=_italic)
+          self._model._push_undo(_start_pos)
+          self._model._apply_run_style(*(_start_pos + _end_pos), font=_family, size=_size, bold=_bold, italic=_italic)
           self._sync_view_from_model(_start_pos, _end_pos)
         else:
           _style.font, _style.size, _style.bold, _style.italic = _family, _size, _bold, _italic
@@ -1623,8 +1764,8 @@ class _py_pad(Gtk.Window):
     if _dialog.run() == Gtk.ResponseType.OK:
       _chosen_code = _styles[_combo.get_active()][0]
       _start_num = _spin.get_value_as_int()
-      self._model.push_undo(_start_pos)
-      self._model.apply_paragraph_style(_start_pos[0], _end_pos[0], _list_style=_chosen_code, _list_start=_start_num)
+      self._model._push_undo(_start_pos)
+      self._model._apply_paragraph_style(_start_pos[0], _end_pos[0], _list_style=_chosen_code, _list_start=_start_num)
       self._sync_view_from_model(_start_pos, _end_pos)
     _dialog.destroy()
 
@@ -1668,8 +1809,8 @@ class _py_pad(Gtk.Window):
       _chosen_align = _aligns[_align_combo.get_active()][0]
       _left_twips = int(round(_left_spin.get_value() * 20.0))
       _first_twips = int(round(_first_spin.get_value() * 20.0))
-      self._model.push_undo(_start_pos)
-      self._model.apply_paragraph_style(
+      self._model._push_undo(_start_pos)
+      self._model._apply_paragraph_style(
         _start_pos[0], _end_pos[0], _align=_chosen_align,
         _left_indent=_left_twips, _first_indent=_first_twips
       )
@@ -1688,32 +1829,50 @@ class _py_pad(Gtk.Window):
     _dialog.destroy()
 
   def _on_print(self, _widget):
-    #  Paginate and print the styled document model including user paragraph indentation.
+    #  Paginate and print the styled document model with editable embedded page setup.
     _operation = Gtk.PrintOperation()
+    _operation.set_embed_page_setup(True)
+    _page_setup = Gtk.PageSetup()
+    _paper_width_pt = float(self._model.paper_width) / 20.0
+    _paper_height_pt = float(self._model.paper_height) / 20.0
+    if abs(_paper_width_pt - 595.3) < 2.0 and abs(_paper_height_pt - 841.9) < 2.0:
+      _paper_size = Gtk.PaperSize.new("iso_a4")
+    elif abs(_paper_width_pt - 612.0) < 2.0 and abs(_paper_height_pt - 792.0) < 2.0:
+      _paper_size = Gtk.PaperSize.new("na_letter")
+    else:
+      _paper_size = Gtk.PaperSize.new_custom(
+        "py-pad-custom", "Document Page", _paper_width_pt, _paper_height_pt, Gtk.Unit.POINTS
+      )
+    _page_setup.set_paper_size(_paper_size)
+    _page_setup.set_left_margin(0.0, Gtk.Unit.POINTS)
+    _page_setup.set_right_margin(0.0, Gtk.Unit.POINTS)
+    _page_setup.set_top_margin(0.0, Gtk.Unit.POINTS)
+    _page_setup.set_bottom_margin(0.0, Gtk.Unit.POINTS)
+    _operation.set_default_page_setup(_page_setup)
     _pages = []
 
     def _escape_markup(_text):
       #  Strip invalid XML control characters and escape XML entities for Pango markup.
-      _clean_chars = []
-      for _char in _text:
-        _code = ord(_char)
-        if _code >= 32 or _char in (u"\t", u"\n"):
-          _clean_chars.append(_char)
-      _clean = u"".join(_clean_chars)
-      _escaped = (
-        _clean.replace(u"&", u"&amp;")
+      _clean_characters = []
+      for _character in _text:
+        _code_point = ord(_character)
+        if _code_point >= 32 or _character in (u"\t", u"\n"):
+          _clean_characters.append(_character)
+      _clean_text = u"".join(_clean_characters)
+      _escaped_text = (
+        _clean_text.replace(u"&", u"&amp;")
         .replace(u"<", u"&lt;")
         .replace(u">", u"&gt;")
         .replace(u'"', u"&quot;")
         .replace(u"'", u"&apos;")
       )
-      _result = _escaped
+      _result = _escaped_text
       return _result
 
     def _build_run_markup(_run, _text, _allow_underline=True):
-      #  Wrap a text segment in a Pango <span> tag matching the _text_run's style attributes.
+      #  Wrap a text segment in a Pango span tag matching the run's style attributes.
       _use_underline = _run.underline and _allow_underline
-      _attrs = [
+      _attributes = [
         u'font_family="' + _escape_markup(_run.font) + u'"',
         u'size="' + format(int(round(_run.size * Pango.SCALE)), "d") + u'"',
         u'weight="' + (u"bold" if _run.bold else u"normal") + u'"',
@@ -1724,114 +1883,208 @@ class _py_pad(Gtk.Window):
         _red_hex = format(int(round(_run.rgba[0] * 255)), "02x")
         _green_hex = format(int(round(_run.rgba[1] * 255)), "02x")
         _blue_hex = format(int(round(_run.rgba[2] * 255)), "02x")
-        _attrs.append(u'foreground="#' + _red_hex + _green_hex + _blue_hex + u'"')
-      _result = u"<span " + u" ".join(_attrs) + u">" + _escape_markup(_text) + u"</span>"
+        _attributes.append(u'foreground="#' + _red_hex + _green_hex + _blue_hex + u'"')
+      _result = u"<span " + u" ".join(_attributes) + u">" + _escape_markup(_text) + u"</span>"
       return _result
 
-    def _create_paragraph_layout(_context, _para_index, _page_width):
-      #  Create a configured Pango.Layout for a single paragraph including list and user indents.
-      _para = self._model.paragraphs[_para_index]
-      _user_left_pt = float(_para.left_indent) / 20.0
-      _user_first_pt = float(_para.first_indent) / 20.0
-      _usable_width = max(1.0, _page_width - _user_left_pt)
+    def _create_paragraph_layout(_context, _paragraph_index, _content_width):
+      #  Create a configured Pango.Layout for a single paragraph in 72-DPI points.
+      _paragraph_item = self._model.paragraphs[_paragraph_index]
+      _marker_text = self._model._format_list_marker(_paragraph_index)
+      _is_list = _paragraph_item.list_style != "none" and len(_marker_text) > 0
+      _left_margin_points = float(self._model.margin_left) / 20.0
+      _user_left_points = float(_paragraph_item.left_indent) / 20.0
+      _user_first_points = float(_paragraph_item.first_indent) / 20.0
+      _base_left_points = _left_margin_points + _user_left_points
+      _usable_width = max(1.0, _content_width - _user_left_points)
 
       _layout = _context.create_pango_layout()
       _layout.set_wrap(Pango.WrapMode.WORD_CHAR)
-      _layout.set_width(int(_usable_width * Pango.SCALE))
+      _layout.set_width(int(round(_usable_width * Pango.SCALE)))
 
-      #  Map model alignment names to Pango.Alignment constants.
-      _align_map = {
+      _alignment_map = {
         "left": Pango.Alignment.LEFT,
         "center": Pango.Alignment.CENTER,
         "right": Pango.Alignment.RIGHT,
         "justify": Pango.Alignment.LEFT
       }
-      _layout.set_alignment(_align_map.get(_para.align, Pango.Alignment.LEFT))
-      _layout.set_justify(_para.align == "justify")
+      _layout.set_alignment(_alignment_map.get(_paragraph_item.align, Pango.Alignment.LEFT))
+      _layout.set_justify(_paragraph_item.align == "justify")
 
-      #  Combine list hanging indentation (-36pt) with any user first-line indent offset.
-      _marker = self._model.format_list_marker(_para_index)
-      if _para.list_style != "none" and len(_marker) > 0:
-        _tabs = Pango.TabArray.new(1, True)
-        _tabs.set_tab(0, Pango.TabAlign.LEFT, 36)
-        _layout.set_tabs(_tabs)
-        _layout.set_indent(int(round((-36.0 + _user_first_pt) * Pango.SCALE)))
-      elif _user_first_pt != 0.0:
-        _layout.set_indent(int(round(_user_first_pt * Pango.SCALE)))
+      if _is_list:
+        _tab_array = Pango.TabArray.new(1, False)
+        _tab_array.set_tab(0, Pango.TabAlign.LEFT, 36 * Pango.SCALE)
+        _layout.set_tabs(_tab_array)
+        _layout.set_indent(int(round((-36.0 + _user_first_points) * Pango.SCALE)))
+      elif _user_first_points != 0.0:
+        _layout.set_indent(int(round(_user_first_points * Pango.SCALE)))
 
-      #  Assemble Pango markup from the optional list marker and all formatted text runs.
-      _chunks = []
-      if len(_marker) > 0:
-        _marker_run = _para.runs[0] if _para.runs else self._model.style_at(_para_index, 0)
-        _chunks.append(_build_run_markup(_marker_run, _marker, False))
-      if _para.runs:
-        for _run in _para.runs:
+      _markup_chunks = []
+      if len(_marker_text) > 0:
+        _marker_run = _paragraph_item.runs[0] if _paragraph_item.runs else self._model._style_at(_paragraph_index, 0)
+        _markup_chunks.append(_build_run_markup(_marker_run, _marker_text, False))
+      if _paragraph_item.runs:
+        for _run in _paragraph_item.runs:
           if len(_run.text) > 0:
-            _chunks.append(_build_run_markup(_run, _run.text, True))
+            _markup_chunks.append(_build_run_markup(_run, _run.text, True))
       else:
-        #  Insert an un-underlined space on empty paragraphs so Pango reserves normal line height.
-        _empty_run = self._model.style_at(_para_index, 0)
-        _chunks.append(_build_run_markup(_empty_run, u" ", False))
+        _empty_run = self._model._style_at(_paragraph_index, 0)
+        _markup_chunks.append(_build_run_markup(_empty_run, u" ", False))
 
-      #  Pass markup without an explicit length so PyGObject computes the UTF-8 byte count.
-      _layout.set_markup(u"".join(_chunks))
-      _result = (_layout, _user_left_pt)
+      _layout.set_markup(u"".join(_markup_chunks))
+      _result = (_layout, _base_left_points)
       return _result
 
-    def _begin_print(_op, _context):
-      #  Pre-measure every paragraph layout in print units and group them into pages.
-      _cr = _context.get_cairo_context()
-      _page_width = float(_context.get_width())
-      _page_height = float(_context.get_height())
+    def _begin_print(_print_operation, _context):
+      #  Pre-measure every paragraph layout in 72-DPI points using model page margins.
+      del _pages[:]
+      _cairo_context = _context.get_cairo_context()
+      _margin_left_pt = float(self._model.margin_left) / 20.0
+      _margin_right_pt = float(self._model.margin_right) / 20.0
+      _margin_top_pt = float(self._model.margin_top) / 20.0
+      _margin_bottom_pt = float(self._model.margin_bottom) / 20.0
+      _content_width = max(1.0, float(_context.get_width()) - _margin_left_pt - _margin_right_pt)
+      _content_height = max(1.0, float(_context.get_height()) - _margin_top_pt - _margin_bottom_pt)
       _current_page = []
-      _cursor_y = 0.0
+      _cursor_vertical = _margin_top_pt
 
-      for _para_index in range(len(self._model.paragraphs)):
-        _layout, _left_offset = _create_paragraph_layout(_context, _para_index, _page_width)
-        PangoCairo.update_layout(_cr, _layout)
-        _, _logical_rect = _layout.get_extents()
-        _para_height = float(_logical_rect.height) / float(Pango.SCALE)
+      for _paragraph_index in range(len(self._model.paragraphs)):
+        _layout, _left_offset = _create_paragraph_layout(_context, _paragraph_index, _content_width)
+        PangoCairo.update_layout(_cairo_context, _layout)
+        _, _logical_rectangle = _layout.get_extents()
+        _paragraph_height = float(_logical_rectangle.height) / float(Pango.SCALE)
 
-        #  Start a new page when adding this paragraph would exceed the printable page height.
-        if _current_page and (_cursor_y + _para_height) > _page_height:
+        if _current_page and (_cursor_vertical + _paragraph_height) > (_margin_top_pt + _content_height):
           _pages.append(_current_page)
           _current_page = []
-          _cursor_y = 0.0
+          _cursor_vertical = _margin_top_pt
 
-        _current_page.append((_layout, _left_offset, _cursor_y))
-        _cursor_y += _para_height
+        _current_page.append((_layout, _left_offset, _cursor_vertical))
+        _cursor_vertical += _paragraph_height
 
       if _current_page:
         _pages.append(_current_page)
       if not _pages:
         _pages.append([])
-      _op.set_n_pages(len(_pages))
+      _print_operation.set_n_pages(len(_pages))
 
-    def _draw_page(_op, _context, _page_number):
-      #  Render all pre-laid-out paragraphs assigned to _page_number onto the Cairo context.
-      _cr = _context.get_cairo_context()
+    def _draw_page(_print_operation, _context, _page_number):
+      #  Render all pre-laid-out paragraphs assigned to the page onto the Cairo context.
+      _cairo_context = _context.get_cairo_context()
       if 0 <= _page_number < len(_pages):
-        for _layout, _pos_x, _pos_y in _pages[_page_number]:
-          _cr.save()
-          _cr.move_to(_pos_x, _pos_y)
-          PangoCairo.update_layout(_cr, _layout)
-          PangoCairo.show_layout(_cr, _layout)
-          _cr.restore()
+        for _layout, _position_horizontal, _position_vertical in _pages[_page_number]:
+          _cairo_context.save()
+          _cairo_context.move_to(_position_horizontal, _position_vertical)
+          PangoCairo.update_layout(_cairo_context, _layout)
+          PangoCairo.show_layout(_cairo_context, _layout)
+          _cairo_context.restore()
+
+    def _on_preview(_print_operation, _preview_context, _context, _parent_window):
+      #  Display an in-process Cairo preview laid out in 72-DPI points and scaled to 96 DPI.
+      _preview_scale = 96.0 / 72.0
+      _recording_surface = cairo.RecordingSurface(cairo.CONTENT_COLOR_ALPHA, None)
+      _recording_context = cairo.Context(_recording_surface)
+      _context.set_cairo_context(_recording_context, 72.0, 72.0)
+      _begin_print(_print_operation, _context)
+
+      _preview_state = {"page": 0}
+      _preview_window = Gtk.Window(title="Print Preview - " + NAME)
+      _preview_window.set_transient_for(_parent_window if _parent_window is not None else self)
+      _preview_window.set_default_size(840, 820)
+
+      _vertical_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+      _preview_window.add(_vertical_box)
+
+      _navigation_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+      _navigation_box.set_margin_top(6)
+      _navigation_box.set_margin_start(6)
+      _navigation_box.set_margin_end(6)
+      _previous_button = Gtk.Button(label="Previous")
+      _next_button = Gtk.Button(label="Next")
+      _page_label = Gtk.Label()
+      _close_button = Gtk.Button(label="Close")
+      _navigation_box.pack_start(_previous_button, False, False, 0)
+      _navigation_box.pack_start(_next_button, False, False, 0)
+      _navigation_box.pack_start(_page_label, True, True, 0)
+      _navigation_box.pack_end(_close_button, False, False, 0)
+      _vertical_box.pack_start(_navigation_box, False, False, 0)
+
+      _drawing_area = Gtk.DrawingArea()
+      _drawing_area.set_size_request(
+        max(200, int(round(float(_context.get_width()) * _preview_scale)) + 40),
+        max(200, int(round(float(_context.get_height()) * _preview_scale)) + 40)
+      )
+      _scrolled_window = Gtk.ScrolledWindow()
+      _scrolled_window.add(_drawing_area)
+      _vertical_box.pack_start(_scrolled_window, True, True, 0)
+
+      def _refresh_navigation():
+        #  Update page counter label and Previous/Next button sensitivity.
+        _total_pages = max(1, len(_pages))
+        _current_page_index = _preview_state["page"]
+        _page_label.set_text(
+          "Page " + format(_current_page_index + 1, "d") + " of " + format(_total_pages, "d")
+        )
+        _previous_button.set_sensitive(_current_page_index > 0)
+        _next_button.set_sensitive(_current_page_index < _total_pages - 1)
+        _drawing_area.queue_draw()
+
+      def _on_draw_preview(_drawing_widget, _cairo_context):
+        #  Paint the white sheet backdrop and render the scaled 72-DPI page onto the widget.
+        _sheet_width = float(_context.get_width())
+        _sheet_height = float(_context.get_height())
+        _cairo_context.set_source_rgb(0.5, 0.5, 0.5)
+        _cairo_context.paint()
+        _cairo_context.save()
+        _cairo_context.translate(20.0, 20.0)
+        _cairo_context.scale(_preview_scale, _preview_scale)
+        _cairo_context.set_source_rgb(1.0, 1.0, 1.0)
+        _cairo_context.rectangle(0.0, 0.0, _sheet_width, _sheet_height)
+        _cairo_context.fill()
+        _cairo_context.set_source_rgb(0.0, 0.0, 0.0)
+        _context.set_cairo_context(_cairo_context, 72.0, 72.0)
+        _draw_page(_print_operation, _context, _preview_state["page"])
+        _cairo_context.restore()
+        _result = True
+        return _result
+
+      def _step_page(_button_widget, _page_delta):
+        #  Move backward or forward by the requested page delta within valid bounds.
+        _preview_state["page"] = max(0, min(len(_pages) - 1, _preview_state["page"] + _page_delta))
+        _refresh_navigation()
+
+      def _finish_preview(_closing_widget, _close_event=None):
+        #  Notify GTK that the print preview session has ended and close the window.
+        _preview_context.end_preview()
+        _preview_window.destroy()
+        _result = False
+        return _result
+
+      _previous_button.connect("clicked", _step_page, -1)
+      _next_button.connect("clicked", _step_page, 1)
+      _close_button.connect("clicked", _finish_preview)
+      _preview_window.connect("delete-event", _finish_preview)
+      _drawing_area.connect("draw", _on_draw_preview)
+
+      _refresh_navigation()
+      _preview_window.show_all()
+      _result = True
+      return _result
 
     _operation.connect("begin-print", _begin_print)
     _operation.connect("draw-page", _draw_page)
-    _print_res = _operation.run(Gtk.PrintOperationAction.PRINT_DIALOG, self)
-    if _print_res == Gtk.PrintOperationResult.ERROR:
-      _err = _operation.get_error()
-      _msg = _err.message if _err is not None else "Unknown print error."
-      _dialog = Gtk.MessageDialog(
+    _operation.connect("preview", _on_preview)
+    _print_result = _operation.run(Gtk.PrintOperationAction.PRINT_DIALOG, self)
+    if _print_result == Gtk.PrintOperationResult.ERROR:
+      _print_error = _operation.get_error()
+      _error_message = _print_error.message if _print_error is not None else "Unknown print error."
+      _error_dialog = Gtk.MessageDialog(
         transient_for=self, modal=True, message_type=Gtk.MessageType.ERROR,
         buttons=Gtk.ButtonsType.OK, text="Print Error"
       )
-      _dialog.format_secondary_text(_msg)
-      _dialog.run()
-      _dialog.destroy()
-
+      _error_dialog.format_secondary_text(_error_message)
+      _error_dialog.run()
+      _error_dialog.destroy()
 
   def _update_title(self):
     #  Show the base filename (or Untitled) and an asterisk when unsaved changes exist.
@@ -1864,7 +2117,7 @@ class _py_pad(Gtk.Window):
   def _on_new(self, _widget):
     #  Reset the workspace to a blank document after confirming any unsaved changes.
     if self._confirm_discard():
-      self._model.clear()
+      self._model._clear()
       self._current_file = None
       self._pending_style = None
       self._sync_view_from_model((0, 0), (0, 0))
@@ -1875,7 +2128,7 @@ class _py_pad(Gtk.Window):
     #  Reset workspace (matching original v0.2 behavior) and open a chosen RTF or text file.
     if not self._confirm_discard():
       return
-    self._model.clear()
+    self._model._clear()
     self._current_file = None
     self._sync_view_from_model((0, 0), (0, 0))
     _dialog = Gtk.FileChooserDialog(title="Open", parent=self, action=Gtk.FileChooserAction.OPEN)
@@ -1918,7 +2171,7 @@ class _py_pad(Gtk.Window):
       Gtk.main_quit()
 
   def _serialize_rtf(self):
-    #  Serialize self._model into RTF while combining user indent and list hanging offsets cleanly.
+    #  Serialize self._model into RTF including page geometry, user indent, and list offsets.
     _fonts = [self._model.default_font]
     _colors = []
     for _para in self._model.paragraphs:
@@ -1942,7 +2195,18 @@ class _py_pad(Gtk.Window):
       )
     _colour_table = ";" + "".join(_color_entries)
 
-    _out = ["{\\rtf1\\ansi\\deff0{\\fonttbl" + _font_table + "}{\\colortbl" + _colour_table + "}"]
+    _page_header = (
+      "\\paperw" + format(int(self._model.paper_width), "d")
+      + "\\paperh" + format(int(self._model.paper_height), "d")
+      + "\\margl" + format(int(self._model.margin_left), "d")
+      + "\\margr" + format(int(self._model.margin_right), "d")
+      + "\\margt" + format(int(self._model.margin_top), "d")
+      + "\\margb" + format(int(self._model.margin_bottom), "d")
+    )
+    _out = [
+      "{\\rtf1\\ansi\\deff0{\\fonttbl" + _font_table + "}{\\colortbl" + _colour_table + "}"
+      + _page_header
+    ]
     _align_map = {"left": "\\ql", "center": "\\qc", "right": "\\qr", "justify": "\\qj"}
     _pn_map = {
       "bullet": "\\pnlvlblt{\\pntxtb\\'B7}",
@@ -1956,9 +2220,9 @@ class _py_pad(Gtk.Window):
     for _para_index, _para in enumerate(self._model.paragraphs):
       _out.append("\\pard" + _align_map.get(_para.align, "\\ql"))
       if _para.list_style != "none":
-        _total_left = 720 + _para.left_indent  # Combine list hanging indent with user left indent.
+        _total_left = 720 + _para.left_indent
         _total_first = -360 + _para.first_indent
-        _marker_text = self._model.format_list_marker(_para_index).strip()
+        _marker_text = self._model._format_list_marker(_para_index).strip()
         _marker_rtf = "\\'B7" if _para.list_style == "bullet" else _marker_text
         _pn_ctrl = _pn_map.get(_para.list_style, "\\pnlvlbody\\pndec{\\pntxta.}")
         _start_num = max(1, int(_para.list_start))
@@ -2005,7 +2269,6 @@ class _py_pad(Gtk.Window):
     _out.append("}")
     _result = "".join(_out)
     return _result
-
 
   def _parse_rtf_pn_group(self, _group_body):
     #  Extract (list_style, list_start) from an RTF \pn or \*\pn group (None if \pnlvlcont).
@@ -2100,7 +2363,7 @@ class _py_pad(Gtk.Window):
           )
         _color_index += 1
 
-    self._model.clear()
+    self._model._clear()
     _state = {
       "font": self._model.default_font, "size": self._model.default_size,
       "bold": False, "italic": False, "underline": False, "rgba": None,
@@ -2212,10 +2475,10 @@ class _py_pad(Gtk.Window):
       _state["italic"], _state["underline"], _state["rgba"]
     )
     _para.runs.append(_run)
-    _para.normalize_runs()
+    _para._normalize()
 
   def _apply_rtf_word(self, _word, _param, _state, _font_map, _color_map):
-    #  Update active RTF parser state (including indentation) or emit breaks and characters.
+    #  Update active RTF parser state, page geometry, or emit breaks and characters.
     _val = int(_param) if _param is not None else None
     if _word == "par":
       self._model.paragraphs.append(_paragraph(_state["align"], "none", 1, []))
@@ -2228,6 +2491,18 @@ class _py_pad(Gtk.Window):
       _state["align"] = "left"
       _state["left_indent"] = 0
       _state["first_indent"] = 0
+    elif _word == "paperw" and _val is not None and _val > 0:
+      self._model.paper_width = _val
+    elif _word == "paperh" and _val is not None and _val > 0:
+      self._model.paper_height = _val
+    elif _word == "margl" and _val is not None and _val >= 0:
+      self._model.margin_left = _val
+    elif _word == "margr" and _val is not None and _val >= 0:
+      self._model.margin_right = _val
+    elif _word == "margt" and _val is not None and _val >= 0:
+      self._model.margin_top = _val
+    elif _word == "margb" and _val is not None and _val >= 0:
+      self._model.margin_bottom = _val
     elif _word in ("ql", "qc", "qr", "qj"):
       _state["align"] = {"ql": "left", "qc": "center", "qr": "right", "qj": "justify"}[_word]
     elif _word == "li" and _val is not None:
@@ -2249,7 +2524,6 @@ class _py_pad(Gtk.Window):
     elif _word == "cf" and _val is not None:
       _state["rgba"] = _color_map.get(_val, None)
 
-
   def _load_file(self, _path):
     #  Load an RTF or UTF-8 plain-text file into self._model and sync the view.
     with open(_path, "rb") as _file_handle:
@@ -2257,8 +2531,8 @@ class _py_pad(Gtk.Window):
     if _raw.lstrip().startswith(b"{\\rtf"):
       self._deserialize_rtf(_raw)
     else:
-      self._model.clear()
-      self._model.insert_text(0, 0, _raw.decode("utf-8", errors="replace"))
+      self._model._clear()
+      self._model._insert_text(0, 0, _raw.decode("utf-8", errors="replace"))
       self._model.modified = False
     self._current_file = _path
     self._sync_view_from_model((0, 0), (0, 0))
@@ -2269,7 +2543,7 @@ class _py_pad(Gtk.Window):
     if _path.lower().endswith(".rtf"):
       _data = self._serialize_rtf()
     else:
-      _data = u"\n".join(_para.plain_text() for _para in self._model.paragraphs)
+      _data = u"\n".join(_para._plain_text() for _para in self._model.paragraphs)
     _bytes = _data.encode("utf-8") if isinstance(_data, _unicode) else _data
     with open(_path, "wb") as _file_handle:
       _file_handle.write(_bytes)
