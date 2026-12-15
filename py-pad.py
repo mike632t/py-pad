@@ -46,6 +46,9 @@
 #  15 Dec 26  (0018) - Added left and first-line paragraph indentation - MT
 #                    - Print preview works - MT
 #                    - Copy and paste formatted text - MT
+#                    - Group character insertions and deletions together so
+#                      undo or redo operations operate on whole words - MT
+#                    - Updated find to allow bidirectional searches - MT
 #
 #
 #  To Do:            -
@@ -56,7 +59,9 @@ import cairo
 import gi
 
 NAME = "py-pad"
-VERSION = "0.6.0020"
+VERSION = "0.6.0022"
+DATE = "15 Dec 26"
+AUTHOR = "MT"
 
 DEFAULT_WIDTH = 900
 DEFAULT_HEIGHT = 750
@@ -203,9 +208,10 @@ class _document_model(object):
     self.modified = False  # Track whether edits have occurred since last load or save.
     self._undo_stack = []  # Stack of (cloned_paragraphs, cursor_pos) snapshots.
     self._redo_stack = []  # Stack of undone (cloned_paragraphs, cursor_pos) snapshots.
+    self._last_undo_key = None  # Active word-coalescing group key, or None between groups.
 
   def _clear(self):
-    #  Reset the document and page geometry back to default A4 settings.
+    #  Reset the document, page geometry, and undo stacks back to default A4 settings.
     self.paper_width = 11906  # A4 paper width in twips (210 mm / 595.3 pt).
     self.paper_height = 16838  # A4 paper height in twips (297 mm / 841.9 pt).
     self.margin_left = LEFT_MARGIN * 20  # Left page margin in twips (20 twips per pt).
@@ -216,6 +222,7 @@ class _document_model(object):
     self.modified = False
     self._undo_stack = []
     self._redo_stack = []
+    self._last_undo_key = None
 
   def _clone_paragraphs(self):
     #  Return a deep copy of self.paragraphs and all contained _text_run objects.
@@ -231,16 +238,27 @@ class _document_model(object):
     _result = _copies
     return _result
 
-  def _push_undo(self, _cursor_pos=(0, 0)):
-    #  Save the current document paragraphs and cursor position onto the undo stack.
-    self._undo_stack.append((self._clone_paragraphs(), _cursor_pos))
-    if len(self._undo_stack) > 100:
-      del self._undo_stack[0]
+  def _push_undo(self, _cursor_pos=(0, 0), _coalesce_key=None):
+    #  Save the current document paragraphs and cursor position, coalescing matching edit groups.
+    _should_push = True
+    _last_key = getattr(self, "_last_undo_key", None)
+    if (
+      _coalesce_key is not None
+      and _coalesce_key == _last_key
+      and len(self._undo_stack) > 0
+    ):
+      _should_push = False
+    if _should_push:
+      self._undo_stack.append((self._clone_paragraphs(), _cursor_pos))
+      if len(self._undo_stack) > 100:
+        del self._undo_stack[0]
+    self._last_undo_key = _coalesce_key
     self._redo_stack = []
 
   def _undo(self, _current_cursor=(0, 0)):
-    #  Restore the previous snapshot from _undo_stack and return its cursor position (or None).
+    #  Restore the previous snapshot from _undo_stack, break coalescing, and return its cursor.
     _result = None
+    self._last_undo_key = None
     if self._undo_stack:
       self._redo_stack.append((self._clone_paragraphs(), _current_cursor))
       _paras, _pos = self._undo_stack.pop()
@@ -250,8 +268,9 @@ class _document_model(object):
     return _result
 
   def _redo(self, _current_cursor=(0, 0)):
-    #  Re-apply the most recently undone snapshot from _redo_stack and return its cursor (or None).
+    #  Re-apply the most recently undone snapshot from _redo_stack and break coalescing.
     _result = None
+    self._last_undo_key = None
     if self._redo_stack:
       self._undo_stack.append((self._clone_paragraphs(), _current_cursor))
       _paras, _pos = self._redo_stack.pop()
@@ -669,6 +688,93 @@ class _py_pad(Gtk.Window):
     self._textview.set_top_margin(_top_pixels)
     self._textview.set_bottom_margin(_bottom_pixels)
     _result = (_sheet_width, _sheet_height)
+    return _result
+
+  def _find_match(self, _query, _direction=1, _from_pos=None, _case_sensitive=False):
+    #  Find the next (direction=1) or previous (direction=-1) match from
+    #  the active selection edge (or _from_pos) without wrapping around
+    #  document boundaries.
+    _result = None
+    if _query:
+      _needle = _query if _case_sensitive else _query.lower()
+      _needle_len = len(_needle)
+      _para_count = len(self._model.paragraphs)
+      if _from_pos is None:
+        _sel_start, _sel_end = self._get_model_selection()
+        _anchor = _sel_end if _direction >= 0 else _sel_start
+      else:
+        _anchor = _from_pos
+
+      # - Scan forward from the anchor to the bottom of the document.
+      if _direction >= 0:
+        _para_index = _anchor[0]
+        while _para_index < _para_count and _result is None:
+          _raw_text = self._model.paragraphs[_para_index]._plain_text()
+          _haystack = _raw_text if _case_sensitive else _raw_text.lower()
+          _search_from = _anchor[1] if _para_index == _anchor[0] else 0
+          _hit = _haystack.find(_needle, _search_from)
+          if _hit >= 0:
+            _result = ((_para_index, _hit), (_para_index, _hit + _needle_len))
+          _para_index += 1
+
+      # - Scan backward from the anchor to the top of the document.
+      else:
+        _para_index = _anchor[0]
+        while _para_index >= 0 and _result is None:
+          _raw_text = self._model.paragraphs[_para_index]._plain_text()
+          _haystack = _raw_text if _case_sensitive else _raw_text.lower()
+          _search_end = _anchor[1] if _para_index == _anchor[0] else len(_haystack)
+          _hit = _haystack.rfind(_needle, 0, _search_end)
+          if _hit >= 0:
+            _result = ((_para_index, _hit), (_para_index, _hit + _needle_len))
+          _para_index -= 1
+    return _result
+
+  def _find_step(self, _query, _direction=1, _parent=None, _case_sensitive=False):
+    #  Select and scroll to the next or previous match in the requested
+    #  direction.  When the search reaches the top or bottom without a
+    #  hit, prompt the user before wrapping to the opposite end.
+    _found = False
+    if _query:
+      self._last_search = _query
+      _match = self._find_match(_query, _direction, None, _case_sensitive)
+      if _match is None:
+        _owner = _parent if _parent is not None else self
+        _edge_label = "beginning" if _direction >= 0 else "end"
+        _prompt = Gtk.MessageDialog(
+          transient_for=_owner,
+          modal=True,
+          message_type=Gtk.MessageType.QUESTION,
+          buttons=Gtk.ButtonsType.NONE,
+          text='"' + _query + '" not found'
+        )
+        _prompt.format_secondary_text("Search again from the " + _edge_label + "?")
+        _cancel_button = _prompt.add_button("Cancel", Gtk.ResponseType.CANCEL)
+        _find_button = _prompt.add_button("Find", Gtk.ResponseType.OK)
+        _cancel_button.set_can_default(False)  # Don't select either button
+        _find_button.set_can_default(False)
+        _action_area = _prompt.get_action_area()
+        _action_area.get_style_context().remove_class("linked")
+        _action_area.set_spacing(12)
+        _prompt.connect("show", lambda _dlg: _dlg.set_focus(None))
+        _response = _prompt.run()
+        _prompt.destroy()
+
+        if _response == Gtk.ResponseType.OK:
+          if _direction >= 0:
+            _wrap_from = (0, 0)
+          else:
+            _last_index = len(self._model.paragraphs) - 1
+            _wrap_from = (_last_index, self._model.paragraphs[_last_index]._length())
+          _match = self._find_match(_query, _direction, _wrap_from, _case_sensitive)
+
+      if _match is not None:
+        _start_iter = self._model_pos_to_iter(*_match[0])
+        _end_iter = self._model_pos_to_iter(*_match[1])
+        self._buffer.select_range(_start_iter, _end_iter)
+        self._textview.scroll_to_iter(_start_iter, 0.2, False, 0.0, 0.5)
+        _found = True
+    _result = _found
     return _result
 
   def _make_menu_item(self, _label, _icon_source=None, _accel=None):
@@ -1241,7 +1347,7 @@ class _py_pad(Gtk.Window):
     GLib.idle_add(_do_sync, priority=GLib.PRIORITY_HIGH_IDLE)
 
   def _on_buffer_insert_text(self, _buffer, _location, _text, _len):
-    #  Intercept user text insertion, update _document_model, and schedule view re-render.
+    #  Intercept user text insertion, coalesce word typing, and schedule view re-render.
     if not self._syncing_view:
       _buffer.stop_emission_by_name("insert-text")
       if not isinstance(_text, _unicode):
@@ -1252,7 +1358,11 @@ class _py_pad(Gtk.Window):
         _insert_para, _insert_offset = self._model._delete_range(*(_start_pos + _end_pos))
       else:
         _insert_para, _insert_offset = self._iter_to_model_pos(_location)
-        self._model._push_undo((_insert_para, _insert_offset))
+        if len(_text) == 1 and not _text.isspace():
+          _coalesce_key = ("insert_word", _insert_para)
+        else:
+          _coalesce_key = None
+        self._model._push_undo((_insert_para, _insert_offset), _coalesce_key)
       _style = self._pending_style if self._pending_style is not None else self._model._style_at(_insert_para, _insert_offset)
       _new_pos = self._model._insert_text(_insert_para, _insert_offset, _text, _style)
       #  Preserve the active character style across a trailing newline into an empty paragraph.
@@ -1263,18 +1373,23 @@ class _py_pad(Gtk.Window):
       self._schedule_view_sync(_new_pos, _new_pos)
 
   def _on_buffer_delete_range(self, _buffer, _start, _end):
-    #  Intercept backspace, delete, or cut operations and update _document_model cleanly.
+    #  Intercept backspace, delete, or cut operations and coalesce single-character word deletes.
     if not self._syncing_view:
       _buffer.stop_emission_by_name("delete-range")
       _start_pos = self._iter_to_model_pos(_start)
       _end_pos = self._iter_to_model_pos(_end)
       if _start_pos > _end_pos:
         _start_pos, _end_pos = _end_pos, _start_pos
-      self._model._push_undo(_end_pos)
 
       _start_line_off = _start.get_line_offset()
       _para_index = _start_pos[0]
       _marker_len = self._para_line_map[_para_index][1] if _para_index < len(self._para_line_map) else 0
+      _coalesce_key = None
+      if _start_pos[0] == _end_pos[0] and (_end_pos[1] - _start_pos[1]) == 1:
+        _deleted_char = self._model.paragraphs[_para_index]._plain_text()[_start_pos[1]:_end_pos[1]]
+        if len(_deleted_char) == 1 and not _deleted_char.isspace():
+          _coalesce_key = ("delete_word", _para_index)
+      self._model._push_undo(_end_pos, _coalesce_key)
 
       if _start_pos == _end_pos and _start_line_off <= _marker_len:
         if self._model.paragraphs[_para_index].list_style != "none":
@@ -1463,7 +1578,7 @@ class _py_pad(Gtk.Window):
     return _result
 
   def _on_buffer_mark_set(self, _buffer, _location, _mark):
-    #  Keep cursor out of protected list markers, scroll caret onscreen, and sync toolbar.
+    #  Keep cursor out of protected list markers, break undo coalescing, and sync toolbar.
     if not self._syncing_view and _mark.get_name() == "insert":
       if len(self._buffer.get_selection_bounds()) != 2:
         _para_index = _location.get_line()
@@ -1478,6 +1593,7 @@ class _py_pad(Gtk.Window):
             finally:
               self._syncing_view = False
       GLib.idle_add(self._ensure_cursor_visible)
+      self._model._last_undo_key = None
       self._pending_style = None
       self._sync_toolbar_to_cursor()
 
@@ -1683,34 +1799,81 @@ class _py_pad(Gtk.Window):
     self._sync_view_from_model((0, 0), (_last_index, _last_len))
 
   def _on_find_dialog(self, _widget):
-    #  Prompt for a search string and highlight the next occurrence in the model.
-    _dialog = Gtk.Dialog(title="Find", parent=self, flags=Gtk.DialogFlags.MODAL)
-    _dialog.add_buttons(Gtk.STOCK_CANCEL, Gtk.ResponseType.CANCEL, Gtk.STOCK_FIND, Gtk.ResponseType.OK)
-    _box = _dialog.get_content_area()
-    _entry = Gtk.Entry()
-    _entry.set_text(self._last_search)
-    _entry.set_activates_default(True)
-    _dialog.set_default_response(Gtk.ResponseType.OK)
-    _box.pack_start(Gtk.Label(label="Find what:"), False, False, 4)
-    _box.pack_start(_entry, False, False, 4)
-    _dialog.show_all()
-    if _dialog.run() == Gtk.ResponseType.OK:
-      _query = _entry.get_text()
-      if not isinstance(_query, _unicode):
-        _query = _query.decode("utf-8", errors="replace")
-      self._last_search = _query
-      if _query:
-        _, _current_end = self._get_model_selection()
-        _total = len(self._model.paragraphs)
-        for _step in range(_total + 1):
-          _para_index = (_current_end[0] + _step) % _total
-          _txt = self._model.paragraphs[_para_index]._plain_text()
-          _from = _current_end[1] if _step == 0 else 0
-          _hit = _txt.find(_query, _from)
-          if _hit >= 0:
-            self._sync_view_from_model((_para_index, _hit), (_para_index, _hit + len(_query)))
-            break
-    _dialog.destroy()
+    #  Open or focus a modeless Find dialog with Close, Previous, and
+    #  Next buttons.  Reuses the existing window if one is already open
+    #  so repeated Ctrl+F presses do not stack duplicate dialogs.
+    _existing = getattr(self, "_find_dialog", None)
+    if _existing is not None:
+      _existing.present()
+      _entry = getattr(self, "_find_entry", None)
+      if _entry is not None:
+        _entry.grab_focus()
+        _entry.select_region(0, -1)
+    else:
+      _dialog = Gtk.Dialog(title="Find", transient_for=self, modal=False)
+      _dialog.set_destroy_with_parent(True)
+      _dialog.set_resizable(False)
+      _dialog.add_button("Close", Gtk.ResponseType.CLOSE)
+
+      # - Force button images visible so themes that hide dialog icons
+      #   still render directional arrows on Previous and Next.  Leave
+      #   Next without default focus until the user clicks it.
+      _prev_button = _dialog.add_button("Previous", 1)
+      _prev_button.set_image(Gtk.Image.new_from_icon_name("go-previous", Gtk.IconSize.BUTTON))
+      _prev_button.set_always_show_image(True)
+      _next_button = _dialog.add_button("Next", 2)
+      _next_button.set_image(Gtk.Image.new_from_icon_name("go-next", Gtk.IconSize.BUTTON))
+      _next_button.set_image_position(Gtk.PositionType.RIGHT)
+      _next_button.set_always_show_image(True)
+      _next_button.set_can_default(False)  # No default highlight on open.
+
+      _content = _dialog.get_content_area()
+      _content.set_spacing(6)
+      _content.set_margin_top(10)
+      _content.set_margin_bottom(10)
+      _content.set_margin_start(10)
+      _content.set_margin_end(10)
+
+      _row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+      _label = Gtk.Label(label="Find:")
+      _entry = Gtk.Entry()
+      _entry.set_width_chars(28)
+      _entry.set_text(self._last_search)
+      _row.pack_start(_label, False, False, 0)
+      _row.pack_start(_entry, True, True, 0)
+      _content.pack_start(_row, False, False, 0)
+
+      # - Place Case sensitive below the entry and preserve its state
+      #   if the user closes and reopens the Find dialog.
+      _case_check = Gtk.CheckButton(label="Case sensitive")
+      _case_check.set_active(getattr(self, "_last_case_sensitive", False))
+      _content.pack_start(_case_check, False, False, 0)
+
+      def _on_response(_dlg, _response_id):
+        #  Keep the dialog open while stepping between matches; any
+        #  other response (Close button or window close) destroys it.
+        _case_sensitive = _case_check.get_active()
+        self._last_case_sensitive = _case_sensitive
+        if _response_id == 1:
+          self._find_step(_entry.get_text(), -1, _dlg, _case_sensitive)
+        elif _response_id == 2:
+          self._find_step(_entry.get_text(), 1, _dlg, _case_sensitive)
+        else:
+          _dlg.destroy()
+
+      def _on_destroy(_dlg):
+        #  Clear cached widget references when the window closes.
+        self._last_case_sensitive = _case_check.get_active()
+        self._find_dialog = None
+        self._find_entry = None
+
+      _dialog.connect("response", _on_response)
+      _dialog.connect("destroy", _on_destroy)
+      self._find_dialog = _dialog
+      self._find_entry = _entry
+      _dialog.show_all()
+      _entry.grab_focus()
+      _entry.select_region(0, -1)
 
   def _on_font_dialog(self, _widget):
     #  Open the GTK FontChooserDialog and apply family, size, bold, and italic to the selection.
@@ -2075,6 +2238,16 @@ class _py_pad(Gtk.Window):
     _operation.connect("draw-page", _draw_page)
     _operation.connect("preview", _on_preview)
     _print_result = _operation.run(Gtk.PrintOperationAction.PRINT_DIALOG, self)
+    _chosen_setup = _operation.get_default_page_setup()
+    if _chosen_setup is not None and _print_result != Gtk.PrintOperationResult.CANCEL:
+      _new_width_twips = int(round(_chosen_setup.get_paper_width(Gtk.Unit.POINTS) * 20.0))
+      _new_height_twips = int(round(_chosen_setup.get_paper_height(Gtk.Unit.POINTS) * 20.0))
+      if _new_width_twips != self._model.paper_width or _new_height_twips != self._model.paper_height:
+        self._model.paper_width = _new_width_twips
+        self._model.paper_height = _new_height_twips
+        self._model.modified = True
+        self._apply_page_geometry()
+        self._update_title()
     if _print_result == Gtk.PrintOperationResult.ERROR:
       _print_error = _operation.get_error()
       _error_message = _print_error.message if _print_error is not None else "Unknown print error."
