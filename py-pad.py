@@ -42,7 +42,8 @@
 #  14 Dec 26  (0015) - Added printing - MT
 #                    - Added missing icon for justified text to  formatting
 #                      toolbar - MT
-#                    - Tidies up vairable names - MT
+#                    - Tidied up variable names - MT
+#  14 Dec 26  (0018) - Added left and first-line paragraph indentation - MT
 #
 #
 #  To Do:            -
@@ -53,7 +54,7 @@ import cairo
 import gi
 
 NAME = "py-pad"
-VERSION = "0.6.0017"
+VERSION = "0.6.0018"
 
 DEFAULT_WIDTH = 900
 DEFAULT_HEIGHT = 750
@@ -150,11 +151,15 @@ class _text_run(object):
 class _paragraph(object):
   #  Represent a single paragraph with alignment, list metadata, and ordered text runs.
 
-  def __init__(self, _align="left", _list_style="none", _list_start=1, _runs=None):
+  def __init__(self, _align="left", _list_style="none", _list_start=1, _runs=None,
+               _left_indent=0, _first_indent=0):
+    #  Initialize paragraph alignment, list metadata, runs, and user indentation in twips.
     self.align = _align  # Justification mode: "left", "center", "right", or "justify".
-    self.list_style = _list_style  # List type: "none", "bullet", "dec", "lcltr", "ucltr", "lcrm", "ucrm".
+    self.list_style = _list_style  # List type: "none", "bullet", "dec", "lcltr", "ucltr", "lcrm", or "ucrm".
     self.list_start = int(_list_start)  # Starting sequence number for ordered list blocks.
     self.runs = list(_runs) if _runs is not None else []  # Ordered list of _text_run instances.
+    self.left_indent = max(0, int(_left_indent))  # User left paragraph indent in twips, separate from list indent.
+    self.first_indent = int(_first_indent)  # User first-line indent offset in twips (signed).
 
   def plain_text(self):
     #  Return the concatenated plain text of all runs in this paragraph (excluding list markers).
@@ -201,7 +206,12 @@ class _document_model(object):
     _copies = []
     for _para in self.paragraphs:
       _run_copies = [_run.clone() for _run in _para.runs]
-      _copies.append(_paragraph(_para.align, _para.list_style, _para.list_start, _run_copies))
+      _copies.append(
+        _paragraph(
+          _para.align, _para.list_style, _para.list_start, _run_copies,
+          _para.left_indent, _para.first_indent
+        )
+      )
     _result = _copies
     return _result
 
@@ -476,10 +486,10 @@ class _document_model(object):
       _para.normalize_runs()
     self.modified = True
 
-
   def apply_paragraph_style(self, _start_para, _end_para, _align=None,
-                            _list_style=None, _list_start=None):
-    #  Apply alignment or list properties across an inclusive range of paragraphs.
+                            _list_style=None, _list_start=None,
+                            _left_indent=None, _first_indent=None):
+    #  Apply alignment, list properties, or user indentation across an inclusive paragraph range.
     if _start_para > _end_para:
       _start_para, _end_para = _end_para, _start_para
     for _para_index in range(_start_para, _end_para + 1):
@@ -496,8 +506,13 @@ class _document_model(object):
         if _list_start is not None and _para_index == _start_para:
           #  Store the starting sequence number on the first paragraph of the selection.
           _para.list_start = max(1, int(_list_start))
+        if _left_indent is not None:
+          #  Store non-negative user left indentation in twips.
+          _para.left_indent = max(0, int(_left_indent))
+        if _first_indent is not None:
+          #  Store signed user first-line indentation offset in twips.
+          _para.first_indent = int(_first_indent)
     self.modified = True
-
 
 #
 #-- Main GTK3 Window & View Renderer (preserving original WordPad UI).
@@ -1075,9 +1090,8 @@ class _py_pad(Gtk.Window):
       _result = (_pos, _pos)
     return _result
 
-
   def _sync_view_from_model(self, _cursor_pos=None, _sel_bound_pos=None):
-    #  Rebuild the Gtk.TextBuffer display from self._model while preserving scroll and cursor.
+    #  Rebuild the Gtk.TextBuffer display from self._model while preserving scroll, cursor, and indents.
     _vertical_adjust = self._scrolled.get_vadjustment()
     _vertical_position = _vertical_adjust.get_value() if _vertical_adjust is not None else 0.0
     self._syncing_view = True
@@ -1115,7 +1129,7 @@ class _py_pad(Gtk.Window):
           _insert_iter = self._buffer.get_end_iter()
           self._buffer.insert(_insert_iter, "\n")
 
-        #  Apply paragraph-level alignment and hanging list indentation across the line.
+        #  Apply paragraph-level alignment, list hanging indent, and user indentation tags.
         _line_res = self._buffer.get_iter_at_line(_para_index)
         _para_start_iter = _line_res[1] if isinstance(_line_res, tuple) else _line_res
         _para_end_iter = _para_start_iter.copy()
@@ -1124,8 +1138,33 @@ class _py_pad(Gtk.Window):
         _align_tag = _tag_table.lookup("align_" + _para.align)
         if _align_tag is not None:
           self._buffer.apply_tag(_align_tag, _para_start_iter, _para_end_iter)
+
+        _user_left_px = int(round(_para.left_indent / 20.0))
+        _user_first_px = int(round(_para.first_indent / 20.0))
         if _para.list_style != "none":
           self._buffer.apply_tag(_tag_table.lookup("list_indent"), _para_start_iter, _para_end_iter)
+          _total_left_px = LEFT_MARGIN + _user_left_px
+          _total_first_px = -36 + _user_first_px
+        else:
+          _total_left_px = LEFT_MARGIN + _user_left_px
+          _total_first_px = _user_first_px
+
+        if _user_left_px != 0 or _user_first_px != 0:
+          _indent_key = ("indent", _total_left_px, _total_first_px, _para.list_style != "none")
+          _indent_tag = self._tag_cache.get(_indent_key)
+          if _indent_tag is None:
+            if _para.list_style != "none":
+              _tabs = Pango.TabArray.new(1, True)
+              _tabs.set_tab(0, Pango.TabAlign.LEFT, 36)
+              _indent_tag = self._buffer.create_tag(
+                None, left_margin=_total_left_px, indent=_total_first_px, tabs=_tabs
+              )
+            else:
+              _indent_tag = self._buffer.create_tag(
+                None, left_margin=_total_left_px, indent=_total_first_px
+              )
+            self._tag_cache[_indent_key] = _indent_tag
+          self._buffer.apply_tag(_indent_tag, _para_start_iter, _para_end_iter)
 
       #  Restore the selection or caret position in the newly rendered buffer.
       if _cursor_pos is not None:
@@ -1141,7 +1180,8 @@ class _py_pad(Gtk.Window):
     if _vertical_adjust is not None:
       def _restore_scroll():
         _vertical_adjust.set_value(_vertical_position)
-        return False
+        _done = False
+        return _done
       GLib.idle_add(_restore_scroll, priority=GLib.PRIORITY_LOW)
     self._update_title()
     self._sync_toolbar_to_cursor()
@@ -1589,24 +1629,53 @@ class _py_pad(Gtk.Window):
     _dialog.destroy()
 
   def _on_paragraph_dialog(self, _widget):
-    #  Configure paragraph justification via a modal dialog.
+    #  Configure paragraph justification and left/first-line indentation via a modal dialog.
     _start_pos, _end_pos = self._get_model_selection()
     _para = self._model.paragraphs[_start_pos[0]]
     _dialog = Gtk.Dialog(title="Paragraph", parent=self, flags=Gtk.DialogFlags.MODAL)
-    _dialog.add_buttons(Gtk.STOCK_CANCEL, Gtk.ResponseType.CANCEL, Gtk.STOCK_OK, Gtk.ResponseType.OK)
-    _aligns = [("left", "Left"), ("center", "Center"), ("right", "Right"), ("justify", "Justified")]
-    _combo = Gtk.ComboBoxText()
+    _dialog.add_buttons(
+      Gtk.STOCK_CANCEL, Gtk.ResponseType.CANCEL,
+      Gtk.STOCK_OK, Gtk.ResponseType.OK
+    )
+    _content_area = _dialog.get_content_area()
+
+    _aligns = [
+      ("left", "Left"),
+      ("center", "Center"),
+      ("right", "Right"),
+      ("justify", "Justified")
+    ]
+    _align_combo = Gtk.ComboBoxText()
     for _index, (_code, _label) in enumerate(_aligns):
-      _combo.append_text(_label)
+      _align_combo.append_text(_label)
       if _code == _para.align:
-        _combo.set_active(_index)
-    _dialog.get_content_area().pack_start(_combo, False, False, 6)
+        _align_combo.set_active(_index)
+
+    _left_spin = Gtk.SpinButton.new_with_range(0.0, 360.0, 1.0)
+    _left_spin.set_value(round(_para.left_indent / 20.0, 1))
+    _first_spin = Gtk.SpinButton.new_with_range(-360.0, 360.0, 1.0)
+    _first_spin.set_value(round(_para.first_indent / 20.0, 1))
+
+    _content_area.pack_start(Gtk.Label(label="Alignment:"), False, False, 4)
+    _content_area.pack_start(_align_combo, False, False, 4)
+    _content_area.pack_start(Gtk.Label(label="Left indent (pt):"), False, False, 4)
+    _content_area.pack_start(_left_spin, False, False, 4)
+    _content_area.pack_start(Gtk.Label(label="First-line indent (pt):"), False, False, 4)
+    _content_area.pack_start(_first_spin, False, False, 4)
     _dialog.show_all()
+
     if _dialog.run() == Gtk.ResponseType.OK:
+      _chosen_align = _aligns[_align_combo.get_active()][0]
+      _left_twips = int(round(_left_spin.get_value() * 20.0))
+      _first_twips = int(round(_first_spin.get_value() * 20.0))
       self._model.push_undo(_start_pos)
-      self._model.apply_paragraph_style(_start_pos[0], _end_pos[0], _align=_aligns[_combo.get_active()][0])
+      self._model.apply_paragraph_style(
+        _start_pos[0], _end_pos[0], _align=_chosen_align,
+        _left_indent=_left_twips, _first_indent=_first_twips
+      )
       self._sync_view_from_model(_start_pos, _end_pos)
     _dialog.destroy()
+
 
   def _on_about_dialog(self, _widget):
     #  Display the About dialog with program version and license details.
@@ -1619,7 +1688,7 @@ class _py_pad(Gtk.Window):
     _dialog.destroy()
 
   def _on_print(self, _widget):
-    #  Paginate and print the styled document model using Gtk.PrintOperation and PangoCairo.
+    #  Paginate and print the styled document model including user paragraph indentation.
     _operation = Gtk.PrintOperation()
     _pages = []
 
@@ -1652,21 +1721,23 @@ class _py_pad(Gtk.Window):
         u'underline="' + (u"single" if _use_underline else u"none") + u'"'
       ]
       if _run.rgba is not None:
-        _hex_color = u"#%02x%02x%02x" % (
-          int(round(_run.rgba[0] * 255)),
-          int(round(_run.rgba[1] * 255)),
-          int(round(_run.rgba[2] * 255))
-        )
-        _attrs.append(u'foreground="' + _hex_color + u'"')
+        _red_hex = format(int(round(_run.rgba[0] * 255)), "02x")
+        _green_hex = format(int(round(_run.rgba[1] * 255)), "02x")
+        _blue_hex = format(int(round(_run.rgba[2] * 255)), "02x")
+        _attrs.append(u'foreground="#' + _red_hex + _green_hex + _blue_hex + u'"')
       _result = u"<span " + u" ".join(_attrs) + u">" + _escape_markup(_text) + u"</span>"
       return _result
 
     def _create_paragraph_layout(_context, _para_index, _page_width):
-      #  Create a configured Pango.Layout for a single paragraph including list markers and alignment.
+      #  Create a configured Pango.Layout for a single paragraph including list and user indents.
       _para = self._model.paragraphs[_para_index]
+      _user_left_pt = float(_para.left_indent) / 20.0
+      _user_first_pt = float(_para.first_indent) / 20.0
+      _usable_width = max(1.0, _page_width - _user_left_pt)
+
       _layout = _context.create_pango_layout()
       _layout.set_wrap(Pango.WrapMode.WORD_CHAR)
-      _layout.set_width(int(max(1.0, _page_width) * Pango.SCALE))
+      _layout.set_width(int(_usable_width * Pango.SCALE))
 
       #  Map model alignment names to Pango.Alignment constants.
       _align_map = {
@@ -1678,13 +1749,15 @@ class _py_pad(Gtk.Window):
       _layout.set_alignment(_align_map.get(_para.align, Pango.Alignment.LEFT))
       _layout.set_justify(_para.align == "justify")
 
-      #  Configure hanging indentation so line 1 starts at x=0 and wrapped lines indent 36pt.
+      #  Combine list hanging indentation (-36pt) with any user first-line indent offset.
       _marker = self._model.format_list_marker(_para_index)
       if _para.list_style != "none" and len(_marker) > 0:
         _tabs = Pango.TabArray.new(1, True)
         _tabs.set_tab(0, Pango.TabAlign.LEFT, 36)
         _layout.set_tabs(_tabs)
-        _layout.set_indent(-36 * Pango.SCALE)
+        _layout.set_indent(int(round((-36.0 + _user_first_pt) * Pango.SCALE)))
+      elif _user_first_pt != 0.0:
+        _layout.set_indent(int(round(_user_first_pt * Pango.SCALE)))
 
       #  Assemble Pango markup from the optional list marker and all formatted text runs.
       _chunks = []
@@ -1702,7 +1775,7 @@ class _py_pad(Gtk.Window):
 
       #  Pass markup without an explicit length so PyGObject computes the UTF-8 byte count.
       _layout.set_markup(u"".join(_chunks))
-      _result = _layout
+      _result = (_layout, _user_left_pt)
       return _result
 
     def _begin_print(_op, _context):
@@ -1714,7 +1787,7 @@ class _py_pad(Gtk.Window):
       _cursor_y = 0.0
 
       for _para_index in range(len(self._model.paragraphs)):
-        _layout = _create_paragraph_layout(_context, _para_index, _page_width)
+        _layout, _left_offset = _create_paragraph_layout(_context, _para_index, _page_width)
         PangoCairo.update_layout(_cr, _layout)
         _, _logical_rect = _layout.get_extents()
         _para_height = float(_logical_rect.height) / float(Pango.SCALE)
@@ -1725,7 +1798,7 @@ class _py_pad(Gtk.Window):
           _current_page = []
           _cursor_y = 0.0
 
-        _current_page.append((_layout, _cursor_y))
+        _current_page.append((_layout, _left_offset, _cursor_y))
         _cursor_y += _para_height
 
       if _current_page:
@@ -1738,9 +1811,9 @@ class _py_pad(Gtk.Window):
       #  Render all pre-laid-out paragraphs assigned to _page_number onto the Cairo context.
       _cr = _context.get_cairo_context()
       if 0 <= _page_number < len(_pages):
-        for _layout, _pos_y in _pages[_page_number]:
+        for _layout, _pos_x, _pos_y in _pages[_page_number]:
           _cr.save()
-          _cr.move_to(0.0, _pos_y)
+          _cr.move_to(_pos_x, _pos_y)
           PangoCairo.update_layout(_cr, _layout)
           PangoCairo.show_layout(_cr, _layout)
           _cr.restore()
@@ -1758,6 +1831,7 @@ class _py_pad(Gtk.Window):
       _dialog.format_secondary_text(_msg)
       _dialog.run()
       _dialog.destroy()
+
 
   def _update_title(self):
     #  Show the base filename (or Untitled) and an asterisk when unsaved changes exist.
@@ -1844,7 +1918,7 @@ class _py_pad(Gtk.Window):
       Gtk.main_quit()
 
   def _serialize_rtf(self):
-    #  Serialize self._model directly into RTF with WordPad-compatible \pn list metadata.
+    #  Serialize self._model into RTF while combining user indent and list hanging offsets cleanly.
     _fonts = [self._model.default_font]
     _colors = []
     for _para in self._model.paragraphs:
@@ -1853,11 +1927,21 @@ class _py_pad(Gtk.Window):
           _fonts.append(_run.font)
         if _run.rgba is not None and _run.rgba not in _colors:
           _colors.append(_run.rgba)
-    _font_table = "".join("{\\f%d\\fnil %s;}" % (_font_index, _font) for _font_index, _font in enumerate(_fonts))
-    _colour_table = ";" + "".join(
-      "\\red%d\\green%d\\blue%d;" % (int(_colour[0] * 255), int(_colour[1] * 255), int(_colour[2] * 255))
-      for _colour in _colors
-    )
+
+    _font_entries = []
+    for _font_index, _font_name in enumerate(_fonts):
+      _font_entries.append("{\\f" + format(_font_index, "d") + "\\fnil " + _font_name + ";}")
+    _font_table = "".join(_font_entries)
+
+    _color_entries = []
+    for _colour in _colors:
+      _color_entries.append(
+        "\\red" + format(int(_colour[0] * 255), "d")
+        + "\\green" + format(int(_colour[1] * 255), "d")
+        + "\\blue" + format(int(_colour[2] * 255), "d") + ";"
+      )
+    _colour_table = ";" + "".join(_color_entries)
+
     _out = ["{\\rtf1\\ansi\\deff0{\\fonttbl" + _font_table + "}{\\colortbl" + _colour_table + "}"]
     _align_map = {"left": "\\ql", "center": "\\qc", "right": "\\qr", "justify": "\\qj"}
     _pn_map = {
@@ -1868,34 +1952,60 @@ class _py_pad(Gtk.Window):
       "lcrm": "\\pnlvlbody\\pnlcrm{\\pntxta.}",
       "ucrm": "\\pnlvlbody\\pnucrm{\\pntxta.}"
     }
+
     for _para_index, _para in enumerate(self._model.paragraphs):
       _out.append("\\pard" + _align_map.get(_para.align, "\\ql"))
       if _para.list_style != "none":
-        _marker_txt = self._model.format_list_marker(_para_index).strip()
-        _marker_rtf = "\\'B7" if _para.list_style == "bullet" else _marker_txt
+        _total_left = 720 + _para.left_indent  # Combine list hanging indent with user left indent.
+        _total_first = -360 + _para.first_indent
+        _marker_text = self._model.format_list_marker(_para_index).strip()
+        _marker_rtf = "\\'B7" if _para.list_style == "bullet" else _marker_text
         _pn_ctrl = _pn_map.get(_para.list_style, "\\pnlvlbody\\pndec{\\pntxta.}")
         _start_num = max(1, int(_para.list_start))
         _out.append(
-          "\\fi-360\\li720{\\*\\pn%s\\pnstart%d\\pnindent360}{\\pntext %s\\tab}"
-          % (_pn_ctrl, _start_num, _marker_rtf)
+          "\\fi" + format(_total_first, "d")
+          + "\\li" + format(_total_left, "d")
+          + "{\\*\\pn" + _pn_ctrl + "\\pnstart" + format(_start_num, "d") + "\\pnindent360}"
+          + "{\\pntext " + _marker_rtf + "\\tab}"
         )
+      elif _para.left_indent != 0 or _para.first_indent != 0:
+        _out.append(
+          "\\fi" + format(_para.first_indent, "d")
+          + "\\li" + format(_para.left_indent, "d")
+        )
+
       for _run in _para.runs:
         _font_index = _fonts.index(_run.font)
         _colour_index = (_colors.index(_run.rgba) + 1) if _run.rgba is not None else 0
-        _esc = "".join(
-          "\\u%d?" % ord(_char) if ord(_char) > 127
-          else _char.replace("\\", "\\\\").replace("{", "\\{").replace("}", "\\}")
-          for _char in _run.text
+        _escaped_chars = []
+        for _char in _run.text:
+          _code = ord(_char)
+          if _code > 127:
+            _signed_code = _code - 65536 if _code > 32767 and _code <= 65535 else _code
+            _escaped_chars.append("\\u" + format(_signed_code, "d") + "?")
+          else:
+            _escaped_chars.append(
+              _char.replace("\\", "\\\\").replace("{", "\\{").replace("}", "\\}")
+            )
+        _style_flags = (
+          ("\\b" if _run.bold else "")
+          + ("\\i" if _run.italic else "")
+          + ("\\ul" if _run.underline else "")
         )
-        _out.append("{\\f%d\\fs%d\\cf%d%s%s%s %s}" % (
-          _font_index, int(round(_run.size * 2)), _colour_index,
-          "\\b" if _run.bold else "", "\\i" if _run.italic else "", "\\ul" if _run.underline else "", _esc
-        ))
+        _out.append(
+          "{\\f" + format(_font_index, "d")
+          + "\\fs" + format(int(round(_run.size * 2)), "d")
+          + "\\cf" + format(_colour_index, "d")
+          + _style_flags + " " + "".join(_escaped_chars) + "}"
+        )
+
       if _para_index < len(self._model.paragraphs) - 1:
         _out.append("\\par\n")
+
     _out.append("}")
     _result = "".join(_out)
     return _result
+
 
   def _parse_rtf_pn_group(self, _group_body):
     #  Extract (list_style, list_start) from an RTF \pn or \*\pn group (None if \pnlvlcont).
@@ -1968,105 +2078,129 @@ class _py_pad(Gtk.Window):
     return _result
 
   def _deserialize_rtf(self, _raw_bytes):
-    #  Parse RTF groups, font/colour tables, numbered/bulleted lists, and runs into self._model.
+    #  Parse RTF groups, tables, lists, runs, and user indentation without list-offset collisions.
     import re
     _text = _raw_bytes.decode("cp1252", errors="replace")
     _font_map = {0: self._model.default_font}
     for _match in re.finditer(r"\\f(\d+)\\[a-zA-Z0-9]+\s*([^;{}]+);", _text):
       _font_map[int(_match.group(1))] = _match.group(2).strip()
+
     _color_map = {0: None}
-    _cm = re.search(r"\{\\colortbl\s*;([^}]*)\}", _text)
-    if _cm:
-      _index = 1
-      for _entry in _cm.group(1).split(";"):
+    _color_match = re.search(r"\{\\colortbl\s*;([^}]*)\}", _text)
+    if _color_match:
+      _color_index = 1
+      for _entry in _color_match.group(1).split(";"):
         _rgb = re.search(r"\\red(\d+)\\green(\d+)\\blue(\d+)", _entry)
         if _rgb:
-          _color_map[_index] = (
+          _color_map[_color_index] = (
             round(int(_rgb.group(1)) / 255.0, 4),
             round(int(_rgb.group(2)) / 255.0, 4),
             round(int(_rgb.group(3)) / 255.0, 4),
             1.0
           )
-        _index += 1
+        _color_index += 1
 
     self._model.clear()
     _state = {
       "font": self._model.default_font, "size": self._model.default_size,
       "bold": False, "italic": False, "underline": False, "rgba": None,
-      "align": "left", "list_style": "none", "skip": False
+      "align": "left", "left_indent": 0, "first_indent": 0,
+      "list_style": "none", "skip": False
     }
     _stack = []
     _has_explicit_pn = False
-    _index = 0
-    _length = len(_text)
-    while _index < _length:
-      _char = _text[_index]
+    _scan_index = 0
+    _total_length = len(_text)
+
+    while _scan_index < _total_length:
+      _char = _text[_scan_index]
       if _char == "{":
-        _brace_pos = _index
+        _brace_offset = _scan_index
         _stack.append(dict(_state))
-        _index += 1
-        if _text[_index:_index + 2] == "\\*":
-          _pn_m = re.match(r"\\\*\\pn\b", _text[_index:_index + 10])
-          if _pn_m:
-            _grp = self._extract_rtf_group(_text, _brace_pos)
-            _lstyle, _lstart = self._parse_rtf_pn_group(_grp)
-            if _lstyle is not None:
-              self._model.paragraphs[-1].list_style = _lstyle
-              self._model.paragraphs[-1].list_start = _lstart
+        _scan_index += 1
+        if _text[_scan_index:_scan_index + 2] == "\\*":
+          _pn_match = re.match(r"\\\*\\pn\b", _text[_scan_index:_scan_index + 10])
+          if _pn_match:
+            _group_body = self._extract_rtf_group(_text, _brace_offset)
+            _list_style, _list_start = self._parse_rtf_pn_group(_group_body)
+            if _list_style is not None:
+              self._model.paragraphs[-1].list_style = _list_style
+              self._model.paragraphs[-1].list_start = _list_start
             _has_explicit_pn = True
           _state["skip"] = True
         else:
-          _gm = re.match(r"\\(fonttbl|colortbl|stylesheet|info|pict|pntext|pn)\b", _text[_index:_index + 20])
-          if _gm:
-            _gname = _gm.group(1)
-            if _gname == "pn":
-              _grp = self._extract_rtf_group(_text, _brace_pos)
-              _lstyle, _lstart = self._parse_rtf_pn_group(_grp)
-              if _lstyle is not None:
-                self._model.paragraphs[-1].list_style = _lstyle
-                self._model.paragraphs[-1].list_start = _lstart
+          _group_match = re.match(
+            r"\\(fonttbl|colortbl|stylesheet|info|pict|pntext|pn)\b",
+            _text[_scan_index:_scan_index + 20]
+          )
+          if _group_match:
+            _group_name = _group_match.group(1)
+            if _group_name == "pn":
+              _group_body = self._extract_rtf_group(_text, _brace_offset)
+              _list_style, _list_start = self._parse_rtf_pn_group(_group_body)
+              if _list_style is not None:
+                self._model.paragraphs[-1].list_style = _list_style
+                self._model.paragraphs[-1].list_start = _list_start
               _has_explicit_pn = True
-            elif _gname == "pntext" and not _has_explicit_pn:
-              _grp = self._extract_rtf_group(_text, _brace_pos)
-              _lstyle, _lstart = self._infer_list_from_pntext(_grp)
-              if _lstyle is not None:
-                self._model.paragraphs[-1].list_style = _lstyle
-                self._model.paragraphs[-1].list_start = _lstart
+            elif _group_name == "pntext" and not _has_explicit_pn:
+              _group_body = self._extract_rtf_group(_text, _brace_offset)
+              _list_style, _list_start = self._infer_list_from_pntext(_group_body)
+              if _list_style is not None:
+                self._model.paragraphs[-1].list_style = _list_style
+                self._model.paragraphs[-1].list_start = _list_start
             _state["skip"] = True
       elif _char == "}":
         if _stack:
           _state = _stack.pop()
-        _index += 1
+        _scan_index += 1
       elif _char == "\\":
-        _index += 1
-        if _index >= _length:
-          break
-        if _text[_index] in ("\\", "{", "}"):
-          if not _state["skip"]:
-            self._append_rtf_char(_text[_index], _state)
-          _index += 1
-        elif _text[_index] == "'":
-          _hex = _text[_index + 1:_index + 3]
-          _index += 3
-          if not _state["skip"] and len(_hex) == 2:
-            self._append_rtf_char(bytearray([int(_hex, 16)]).decode("cp1252", errors="replace"), _state)
-        else:
-          _wm = re.match(r"([a-zA-Z]+)(-?\d+)? ?", _text[_index:])
-          if _wm:
-            _word, _param = _wm.group(1), _wm.group(2)
-            _index += len(_wm.group(0))
+        _scan_index += 1
+        if _scan_index < _total_length:
+          if _text[_scan_index] in ("\\", "{", "}"):
             if not _state["skip"]:
-              if _word == "par":
-                _has_explicit_pn = False
-              self._apply_rtf_word(_word, _param, _state, _font_map, _color_map)
+              self._append_rtf_char(_text[_scan_index], _state)
+            _scan_index += 1
+          elif _text[_scan_index] == "'":
+            _hex_digits = _text[_scan_index + 1:_scan_index + 3]
+            _scan_index += 3
+            if not _state["skip"] and len(_hex_digits) == 2:
+              self._append_rtf_char(
+                bytearray([int(_hex_digits, 16)]).decode("cp1252", errors="replace"),
+                _state
+              )
           else:
-            _index += 1
+            _word_match = re.match(r"([a-zA-Z]+)(-?\d+)? ?", _text[_scan_index:])
+            if _word_match:
+              _word, _param = _word_match.group(1), _word_match.group(2)
+              _scan_index += len(_word_match.group(0))
+              if not _state["skip"]:
+                if _word == "par":
+                  #  Strip list hanging geometry before starting the next paragraph.
+                  _active_para = self._model.paragraphs[-1]
+                  if _active_para.list_style != "none":
+                    _active_para.left_indent = max(0, _state["left_indent"] - 720)
+                    _active_para.first_indent = _state["first_indent"] + 360
+                  else:
+                    _active_para.left_indent = max(0, _state["left_indent"])
+                    _active_para.first_indent = _state["first_indent"]
+                  _has_explicit_pn = False
+                self._apply_rtf_word(_word, _param, _state, _font_map, _color_map)
+            else:
+              _scan_index += 1
       elif _char in ("\r", "\n"):
-        _index += 1
+        _scan_index += 1
       else:
         if not _state["skip"]:
           self._append_rtf_char(_char, _state)
-        _index += 1
+        _scan_index += 1
+
+    _final_para = self._model.paragraphs[-1]
+    if _final_para.list_style != "none":
+      _final_para.left_indent = max(0, _state["left_indent"] - 720)
+      _final_para.first_indent = _state["first_indent"] + 360
+    else:
+      _final_para.left_indent = max(0, _state["left_indent"])
+      _final_para.first_indent = _state["first_indent"]
     self._model.modified = False
 
   def _append_rtf_char(self, _char, _state):
@@ -2081,7 +2215,7 @@ class _py_pad(Gtk.Window):
     _para.normalize_runs()
 
   def _apply_rtf_word(self, _word, _param, _state, _font_map, _color_map):
-    #  Update active RTF parser state or emit paragraph breaks and Unicode characters.
+    #  Update active RTF parser state (including indentation) or emit breaks and characters.
     _val = int(_param) if _param is not None else None
     if _word == "par":
       self._model.paragraphs.append(_paragraph(_state["align"], "none", 1, []))
@@ -2092,8 +2226,14 @@ class _py_pad(Gtk.Window):
       self._append_rtf_char(_unichr(_code), _state)
     elif _word == "pard":
       _state["align"] = "left"
+      _state["left_indent"] = 0
+      _state["first_indent"] = 0
     elif _word in ("ql", "qc", "qr", "qj"):
       _state["align"] = {"ql": "left", "qc": "center", "qr": "right", "qj": "justify"}[_word]
+    elif _word == "li" and _val is not None:
+      _state["left_indent"] = max(0, _val)
+    elif _word == "fi" and _val is not None:
+      _state["first_indent"] = _val
     elif _word == "b":
       _state["bold"] = (_val != 0)
     elif _word == "i":
@@ -2108,6 +2248,7 @@ class _py_pad(Gtk.Window):
       _state["size"] = max(1.0, _val / 2.0)
     elif _word == "cf" and _val is not None:
       _state["rgba"] = _color_map.get(_val, None)
+
 
   def _load_file(self, _path):
     #  Load an RTF or UTF-8 plain-text file into self._model and sync the view.
