@@ -52,6 +52,8 @@
 #                    - Added search and replace - MT
 #  16 Dec 26  (0024) - Fixed bullet and paragraph indentation - MT
 #                    - Added paste unformatted text to menu - MT
+#                    - Preserve  paragraph indentation when inserting a new
+#                      paragraph - MT
 #
 #  To Do:            -
 #
@@ -61,7 +63,7 @@ import cairo
 import gi
 
 NAME = "py-pad"
-VERSION = "0.6.0025"
+VERSION = "0.6.0026"
 DATE = "16 Dec 26"
 AUTHOR = "MT"
 
@@ -437,7 +439,10 @@ class _document_model(object):
           _para.list_start = 1
           _current_offset = 0
         else:
-          _new_para = _paragraph(_para.align, _para.list_style, 1, _right_runs)
+          _new_para = _paragraph(
+            _para.align, _para.list_style, 1, _right_runs,
+            _para.left_indent, _para.first_indent
+          )
           _new_para._normalize()
           self.paragraphs.insert(_current_para + 1, _new_para)
           _current_para += 1
@@ -548,12 +553,15 @@ class _document_model(object):
           #  Store the starting sequence number on the first paragraph of the selection.
           _para.list_start = max(1, int(_list_start))
         if _left_indent is not None:
-          #  Store non-negative user left indentation in twips.
-          _para.left_indent = max(0, int(_left_indent))
+          #  Store user left indentation in twips (allowing down to -360 on list paragraphs).
+          _min_left = -360 if _para.list_style != "none" else 0
+          _para.left_indent = max(_min_left, int(_left_indent))
         if _first_indent is not None:
           #  Store signed user first-line indentation offset in twips.
           _para.first_indent = int(_first_indent)
     self.modified = True
+    _result = None
+    return _result
 
 #
 #-- Main GTK3 Window & View Renderer (preserving original WordPad UI).
@@ -1531,6 +1539,9 @@ class _py_pad(Gtk.Window):
         _para_end_iter = _para_start_iter.copy()
         if not _para_end_iter.ends_line():
           _para_end_iter.forward_to_line_end()
+        if _para_start_iter.equal(_para_end_iter) and _para_index < len(self._model.paragraphs) - 1:
+          _para_end_iter.forward_char()
+
         _align_tag = _tag_table.lookup("align_" + _para.align)
         if _align_tag is not None:
           self._buffer.apply_tag(_align_tag, _para_start_iter, _para_end_iter)
@@ -2174,53 +2185,85 @@ class _py_pad(Gtk.Window):
     _dialog.destroy()
 
   def _on_paragraph_dialog(self, _widget):
-    #  Configure paragraph justification and left/first-line indentation via a modal dialog.
-    _start_pos, _end_pos = self._get_model_selection()
-    _para = self._model.paragraphs[_start_pos[0]]
+    #  Display the Paragraph formatting dialog using inches (1440 twips/inch) for indentation.
+    (_start_para, _start_offset), (_end_para, _end_offset) = self._get_model_selection()
+    _first_para = self._model.paragraphs[_start_para]
+
     _dialog = Gtk.Dialog(title="Paragraph", parent=self, flags=Gtk.DialogFlags.MODAL)
-    _dialog.add_buttons(
-      Gtk.STOCK_CANCEL, Gtk.ResponseType.CANCEL,
-      Gtk.STOCK_OK, Gtk.ResponseType.OK
+    _dialog.add_buttons(Gtk.STOCK_CANCEL, Gtk.ResponseType.CANCEL, Gtk.STOCK_OK, Gtk.ResponseType.OK)
+    _dialog.set_default_response(Gtk.ResponseType.OK)
+    _content = _dialog.get_content_area()
+    _content.set_spacing(8)
+    _content.set_margin_top(10)
+    _content.set_margin_bottom(10)
+    _content.set_margin_start(12)
+    _content.set_margin_end(12)
+
+    _indent_frame = Gtk.Frame(label="Indentation (inches)")
+    _indent_grid = Gtk.Grid()
+    _indent_grid.set_row_spacing(6)
+    _indent_grid.set_column_spacing(10)
+    _indent_grid.set_margin_top(8)
+    _indent_grid.set_margin_bottom(8)
+    _indent_grid.set_margin_start(10)
+    _indent_grid.set_margin_end(10)
+    _indent_frame.add(_indent_grid)
+    _content.pack_start(_indent_frame, False, False, 0)
+
+    _min_left_in = -0.25 if _first_para.list_style != "none" else 0.0
+    _left_adj = Gtk.Adjustment(
+      value=round(float(_first_para.left_indent) / 1440.0, 2),
+      lower=_min_left_in, upper=5.0, step_increment=0.05, page_increment=0.25
     )
-    _content_area = _dialog.get_content_area()
+    _left_spin = Gtk.SpinButton(adjustment=_left_adj, climb_rate=0.05, digits=2)
+    _left_spin.set_activates_default(True)
 
-    _aligns = [
-      ("left", "Left"),
-      ("center", "Center"),
-      ("right", "Right"),
-      ("justify", "Justified")
-    ]
+    _first_adj = Gtk.Adjustment(
+      value=round(float(_first_para.first_indent) / 1440.0, 2),
+      lower=-5.0, upper=5.0, step_increment=0.05, page_increment=0.25
+    )
+    _first_spin = Gtk.SpinButton(adjustment=_first_adj, climb_rate=0.05, digits=2)
+    _first_spin.set_activates_default(True)
+
+    _left_label = Gtk.Label(label="Left:")
+    _left_label.set_halign(Gtk.Align.START)
+    _first_label = Gtk.Label(label="First line:")
+    _first_label.set_halign(Gtk.Align.START)
+    _indent_grid.attach(_left_label, 0, 0, 1, 1)
+    _indent_grid.attach(_left_spin, 1, 0, 1, 1)
+    _indent_grid.attach(_first_label, 0, 1, 1, 1)
+    _indent_grid.attach(_first_spin, 1, 1, 1, 1)
+
+    _align_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+    _align_label = Gtk.Label(label="Alignment:")
     _align_combo = Gtk.ComboBoxText()
-    for _index, (_code, _label) in enumerate(_aligns):
-      _align_combo.append_text(_label)
-      if _code == _para.align:
-        _align_combo.set_active(_index)
+    _align_items = [("left", "Left"), ("center", "Center"), ("right", "Right"), ("justify", "Justified")]
+    _active_align_index = 0
+    for _idx, (_code, _text) in enumerate(_align_items):
+      _align_combo.append(_code, _text)
+      if _code == _first_para.align:
+        _active_align_index = _idx
+    _align_combo.set_active(_active_align_index)
+    _align_box.pack_start(_align_label, False, False, 0)
+    _align_box.pack_start(_align_combo, True, True, 0)
+    _content.pack_start(_align_box, False, False, 0)
 
-    _left_spin = Gtk.SpinButton.new_with_range(0.0, 360.0, 1.0)
-    _left_spin.set_value(round(_para.left_indent / 20.0, 1))
-    _first_spin = Gtk.SpinButton.new_with_range(-360.0, 360.0, 1.0)
-    _first_spin.set_value(round(_para.first_indent / 20.0, 1))
-
-    _content_area.pack_start(Gtk.Label(label="Alignment:"), False, False, 4)
-    _content_area.pack_start(_align_combo, False, False, 4)
-    _content_area.pack_start(Gtk.Label(label="Left indent (pt):"), False, False, 4)
-    _content_area.pack_start(_left_spin, False, False, 4)
-    _content_area.pack_start(Gtk.Label(label="First-line indent (pt):"), False, False, 4)
-    _content_area.pack_start(_first_spin, False, False, 4)
     _dialog.show_all()
-
     if _dialog.run() == Gtk.ResponseType.OK:
-      _chosen_align = _aligns[_align_combo.get_active()][0]
-      _left_twips = int(round(_left_spin.get_value() * 20.0))
-      _first_twips = int(round(_first_spin.get_value() * 20.0))
-      self._model._push_undo(_start_pos)
+      _new_left_twips = int(round(_left_spin.get_value() * 1440.0))
+      _new_first_twips = int(round(_first_spin.get_value() * 1440.0))
+      _new_align = _align_combo.get_active_id() or _first_para.align
+      self._model._push_undo()
       self._model._apply_paragraph_style(
-        _start_pos[0], _end_pos[0], _align=_chosen_align,
-        _left_indent=_left_twips, _first_indent=_first_twips
+        _start_para, _end_para,
+        _align=_new_align,
+        _left_indent=_new_left_twips,
+        _first_indent=_new_first_twips
       )
-      self._sync_view_from_model(_start_pos, _end_pos)
+      self._sync_view_from_model((_end_para, _end_offset), (_start_para, _start_offset))
     _dialog.destroy()
-
+    _result = None
+    return _result
 
   def _on_about_dialog(self, _widget):
     #  Display the About dialog with program version and license details.
