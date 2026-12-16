@@ -49,6 +49,7 @@
 #                    - Group character insertions and deletions together so
 #                      undo or redo operations operate on whole words - MT
 #                    - Updated find to allow bidirectional searches - MT
+#                    - Added search and replace - MT
 #
 #
 #  To Do:            -
@@ -59,7 +60,7 @@ import cairo
 import gi
 
 NAME = "py-pad"
-VERSION = "0.6.0022"
+VERSION = "0.6.0023"
 DATE = "15 Dec 26"
 AUTHOR = "MT"
 
@@ -348,7 +349,10 @@ class _document_model(object):
     return _result
 
   def _style_at(self, _para_index, _char_offset):
-    #  Return an empty _text_run template matching the active character style at a position.
+    #  Return an empty _text_run template matching the active character
+    #  style at _char_offset.  Use strict '<' inside the paragraph so a
+    #  selection or caret sitting on a run boundary reads the run that
+    #  starts there rather than the preceding run.
     _result = _text_run(u"", self.default_font, self.default_size)
     if 0 <= _para_index < len(self.paragraphs):
       _para = self.paragraphs[_para_index]
@@ -361,14 +365,14 @@ class _document_model(object):
           _result = self.paragraphs[_previous_index].runs[-1]._clone(u"")
       else:
         _cursor = 0
-        _chosen = _para.runs[0]
+        _chosen = _para.runs[-1]
+        _found = False
         for _run in _para.runs:
           _end = _cursor + len(_run.text)
-          if _char_offset <= _end:
+          if not _found and _char_offset < _end:
             _chosen = _run
-            break
+            _found = True
           _cursor = _end
-          _chosen = _run
         _result = _chosen._clone(u"")
     return _result
 
@@ -596,6 +600,21 @@ class _py_pad(Gtk.Window):
     self._format_toolbar = self._create_format_toolbar()
     _vbox.pack_start(self._format_toolbar, False, False, 0)
 
+    # - Bind Ctrl+B, Ctrl+I, and Ctrl+U directly to the formatting
+    #   toggle buttons so keyboard shortcuts share their exact state.
+    for _accel, _toggle_button in [
+      ("<Control>b", self._button_bold),
+      ("<Control>i", self._button_italic),
+      ("<Control>u", self._button_underline)
+    ]:
+      _key, _mods = Gtk.accelerator_parse(_accel)
+      self._accel_group.connect(
+        _key, _mods, Gtk.AccelFlags.VISIBLE,
+        lambda _group, _acceleratable, _keyval, _mod, _btn=_toggle_button: (
+          _btn.set_active(not _btn.get_active()), True
+        )[1]
+      )
+
     #  Scrolled container with dark grey WordPad-style desk backdrop around the white page.
     self._scrolled = Gtk.ScrolledWindow()
     self._scrolled.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
@@ -777,6 +796,182 @@ class _py_pad(Gtk.Window):
     _result = _found
     return _result
 
+  def _replace_step(self, _query, _replacement, _replace_all=False, _parent=None, _case_sensitive=False):
+    #  Replace either the currently selected match (then advance to the
+    #  next match) or every match across the document in a single undo
+    #  step.  Returns the count of replacements made.
+    _replaced_count = 0
+    if _query:
+      self._last_search = _query
+      self._last_replace = _replacement
+      _needle = _query if _case_sensitive else _query.lower()
+
+      # - Batch Replace All: push one undo snapshot before mutating any
+      #   paragraph so a single Ctrl+Z reverts the entire batch, and
+      #   advance past len(_replacement) so self-containing swaps such
+      #   as "cat" -> "caterpillar" never loop indefinitely.
+      if _replace_all:
+        _cursor_pos, _ = self._get_model_selection()
+        _undo_pushed = False
+        _para_index = 0
+        while _para_index < len(self._model.paragraphs):
+          _search_offset = 0
+          _para_done = False
+          while not _para_done:
+            _raw_text = self._model.paragraphs[_para_index]._plain_text()
+            _haystack = _raw_text if _case_sensitive else _raw_text.lower()
+            _hit = _haystack.find(_needle, _search_offset)
+            if _hit < 0:
+              _para_done = True
+            else:
+              if not _undo_pushed:
+                self._model._push_undo(_cursor_pos)
+                _undo_pushed = True
+              _hit_style = self._model._style_at(_para_index, _hit)
+              self._model._delete_range(_para_index, _hit, _para_index, _hit + len(_query))
+              if len(_replacement) > 0:
+                self._model._insert_text(_para_index, _hit, _replacement, _hit_style)
+              _search_offset = _hit + len(_replacement)
+              _replaced_count += 1
+          _para_index += 1
+        if _replaced_count > 0:
+          _last_index = max(0, len(self._model.paragraphs) - 1)
+          _safe_off = min(_cursor_pos[1], self._model.paragraphs[_last_index]._length())
+          _safe_pos = (min(_cursor_pos[0], _last_index), _safe_off)
+          self._pending_style = None
+          self._sync_view_from_model(_safe_pos, _safe_pos)
+
+      # - Single Replace: swap the active selection if it already
+      #   matches _query (preserving the first character's style and
+      #   skipping _insert_text when deleting with ""), then step to
+      #   the next occurrence.
+      else:
+        _sel_start, _sel_end = self._get_model_selection()
+        _selected_matches = False
+        if _sel_start != _sel_end and _sel_start[0] == _sel_end[0]:
+          _para_text = self._model.paragraphs[_sel_start[0]]._plain_text()
+          _selected_slice = _para_text[_sel_start[1]:_sel_end[1]]
+          _compared_slice = _selected_slice if _case_sensitive else _selected_slice.lower()
+          _selected_matches = (_compared_slice == _needle)
+
+        if _selected_matches:
+          self._model._push_undo(_sel_start)
+          _first_style = self._model._style_at(*_sel_start)
+          _after_pos = self._model._delete_range(*(_sel_start + _sel_end))
+          if len(_replacement) > 0:
+            _after_pos = self._model._insert_text(
+              _after_pos[0], _after_pos[1], _replacement, _first_style
+            )
+          self._pending_style = None
+          self._sync_view_from_model(_after_pos, _after_pos)
+          _replaced_count = 1
+        self._find_step(_query, 1, _parent, _case_sensitive)
+
+    _result = _replaced_count
+    return _result
+
+  def _on_replace_dialog(self, _widget):
+    #  Open or focus a modeless Replace dialog with Close, Previous,
+    #  Next, Replace, and Replace All buttons.  Reuses the existing
+    #  window so repeated Ctrl+H presses do not stack dialogs.
+    _existing = getattr(self, "_replace_dialog", None)
+    if _existing is not None:
+      _existing.present()
+      _find_entry = getattr(self, "_replace_find_entry", None)
+      if _find_entry is not None:
+        _find_entry.grab_focus()
+        _find_entry.select_region(0, -1)
+    else:
+      _dialog = Gtk.Dialog(title="Replace", transient_for=self, modal=False)
+      _dialog.set_destroy_with_parent(True)
+      _dialog.set_resizable(False)
+      _close_button = _dialog.add_button("Close", Gtk.ResponseType.CLOSE)
+      _close_button.set_can_default(False)
+
+      # - Force button images visible so themes that hide dialog icons
+      #   still render directional arrows on Previous and Next.  Leave
+      #   all action buttons without default focus on open.
+      _prev_button = _dialog.add_button("Previous", 1)
+      _prev_button.set_image(Gtk.Image.new_from_icon_name("go-previous", Gtk.IconSize.BUTTON))
+      _prev_button.set_always_show_image(True)
+      _prev_button.set_can_default(False)
+      _next_button = _dialog.add_button("Next", 2)
+      _next_button.set_image(Gtk.Image.new_from_icon_name("go-next", Gtk.IconSize.BUTTON))
+      _next_button.set_image_position(Gtk.PositionType.RIGHT)
+      _next_button.set_always_show_image(True)
+      _next_button.set_can_default(False)
+      _replace_button = _dialog.add_button("Replace", 3)
+      _replace_button.set_can_default(False)
+      _replace_all_button = _dialog.add_button("Replace All", 4)
+      _replace_all_button.set_can_default(False)
+
+      _content = _dialog.get_content_area()
+      _content.set_spacing(6)
+      _content.set_margin_top(10)
+      _content.set_margin_bottom(10)
+      _content.set_margin_start(10)
+      _content.set_margin_end(10)
+
+      _grid = Gtk.Grid()
+      _grid.set_row_spacing(6)
+      _grid.set_column_spacing(8)
+      _find_label = Gtk.Label(label="Find:")
+      _find_label.set_halign(Gtk.Align.END)
+      _find_entry = Gtk.Entry()
+      _find_entry.set_width_chars(28)
+      _find_entry.set_text(self._last_search)
+
+      _replace_label = Gtk.Label(label="Replace with:")
+      _replace_label.set_halign(Gtk.Align.END)
+      _replace_entry = Gtk.Entry()
+      _replace_entry.set_width_chars(28)
+      _replace_entry.set_text(getattr(self, "_last_replace", ""))
+
+      _grid.attach(_find_label, 0, 0, 1, 1)
+      _grid.attach(_find_entry, 1, 0, 1, 1)
+      _grid.attach(_replace_label, 0, 1, 1, 1)
+      _grid.attach(_replace_entry, 1, 1, 1, 1)
+      _content.pack_start(_grid, False, False, 0)
+
+      # - Share _last_case_sensitive with the Find dialog so toggling
+      #   case matching stays consistent across both dialogs.
+      _case_check = Gtk.CheckButton(label="Case sensitive")
+      _case_check.set_active(getattr(self, "_last_case_sensitive", False))
+      _content.pack_start(_case_check, False, False, 0)
+
+      def _on_response(_dlg, _response_id):
+        #  Keep the dialog open while stepping or replacing; Close or
+        #  the window close button destroys it.
+        _case_sensitive = _case_check.get_active()
+        self._last_case_sensitive = _case_sensitive
+        _query = _find_entry.get_text()
+        _replacement = _replace_entry.get_text()
+        if _response_id == 1:
+          self._find_step(_query, -1, _dlg, _case_sensitive)
+        elif _response_id == 2:
+          self._find_step(_query, 1, _dlg, _case_sensitive)
+        elif _response_id == 3:
+          self._replace_step(_query, _replacement, False, _dlg, _case_sensitive)
+        elif _response_id == 4:
+          self._replace_step(_query, _replacement, True, _dlg, _case_sensitive)
+        else:
+          _dlg.destroy()
+
+      def _on_destroy(_dlg):
+        #  Save the latest toggle state and clear cached references.
+        self._last_case_sensitive = _case_check.get_active()
+        self._last_replace = _replace_entry.get_text()
+        self._replace_dialog = None
+        self._replace_find_entry = None
+
+      _dialog.connect("response", _on_response)
+      _dialog.connect("destroy", _on_destroy)
+      self._replace_dialog = _dialog
+      self._replace_find_entry = _find_entry
+      _dialog.show_all()
+      _find_entry.grab_focus()
+      _find_entry.select_region(0, -1)
+
   def _make_menu_item(self, _label, _icon_source=None, _accel=None):
     #  Build a Gtk.ImageMenuItem from a theme icon name or GdkPixbuf, honoring gtk-menu-images.
     _menu_item = Gtk.ImageMenuItem.new_with_mnemonic(_label)
@@ -798,7 +993,8 @@ class _py_pad(Gtk.Window):
     return _result
 
   def _create_menubar(self):
-    #  Build the menu bar (File, Edit, Search, View, Format, Help) with optional desktop menu icons.
+    #  Build the menu bar (File, Edit, Search, View, Format, Help)
+    #  with optional desktop menu icons.
     _menubar = Gtk.MenuBar()
 
     #  File menu: New, Open, Save, Save As, Print, Exit.
@@ -851,13 +1047,43 @@ class _py_pad(Gtk.Window):
         _edit_menu.append(_menu_item)
     _menubar.append(_edit_item)
 
-    #  Search menu: Find...
+    #  Search menu: Find..., Find Next, Find Previous | Replace...
     _search_menu = Gtk.Menu()
     _search_item = Gtk.MenuItem.new_with_mnemonic("_Search")
     _search_item.set_submenu(_search_menu)
-    _menu_item_find = self._make_menu_item("_Find...", "edit-find", "<Control>f")
-    _menu_item_find.connect("activate", self._on_find_dialog)
-    _search_menu.append(_menu_item_find)
+    for _label, _icon, _accel, _callback in [
+      ("_Find...", "edit-find", "<Control>f", self._on_find_dialog),
+      (
+        "Find _Next", "go-next", "<Control>g",
+        lambda _widget: (
+          self._find_step(
+            self._last_search, 1, self,
+            getattr(self, "_last_case_sensitive", False)
+          )
+          if self._last_search
+          else self._on_find_dialog(_widget)
+        )
+      ),
+      (
+        "Find _Previous", "go-previous", "<Control><Shift>g",
+        lambda _widget: (
+          self._find_step(
+            self._last_search, -1, self,
+            getattr(self, "_last_case_sensitive", False)
+          )
+          if self._last_search
+          else self._on_find_dialog(_widget)
+        )
+      ),
+      (None, None, None, None),
+      ("_Replace...", "edit-find-replace", "<Control>h", self._on_replace_dialog)
+    ]:
+      if _label is None:
+        _search_menu.append(Gtk.SeparatorMenuItem())
+      else:
+        _menu_item = self._make_menu_item(_label, _icon, _accel)
+        _menu_item.connect("activate", _callback)
+        _search_menu.append(_menu_item)
     _menubar.append(_search_item)
 
     #  View menu: Toolbar, Format Bar (keep native CheckMenuItem checkmarks).
@@ -1165,7 +1391,6 @@ class _py_pad(Gtk.Window):
     self._buffer.create_tag("bold", weight=Pango.Weight.BOLD)
     self._buffer.create_tag("italic", style=Pango.Style.ITALIC)
     self._buffer.create_tag("underline", underline=Pango.Underline.SINGLE)
-
 
   def _get_run_tags(self, _run):
     #  Return a list of pooled Gtk.TextTag objects matching a _text_run's formatting.
@@ -2266,7 +2491,9 @@ class _py_pad(Gtk.Window):
     self.set_title(_star + _base + " - " + NAME)
 
   def _confirm_discard(self):
-    #  Prompt the user to save, discard, or cancel when closing or replacing a modified document.
+    #  Prompt the user to save, discard, or cancel when closing or
+    #  replacing a modified document.  Remove the MessageDialog 'linked'
+    #  style class so all three buttons keep distinct borders and spacing.
     _result = True
     if self._model.modified:
       _dialog = Gtk.MessageDialog(
@@ -2278,6 +2505,9 @@ class _py_pad(Gtk.Window):
         Gtk.STOCK_CANCEL, Gtk.ResponseType.CANCEL,
         Gtk.STOCK_SAVE, Gtk.ResponseType.YES
       )
+      _action_area = _dialog.get_action_area()
+      _action_area.get_style_context().remove_class("linked")
+      _action_area.set_spacing(12)
       _resp = _dialog.run()
       _dialog.destroy()
       if _resp == Gtk.ResponseType.YES:
