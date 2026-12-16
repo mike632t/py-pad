@@ -50,6 +50,7 @@
 #                      undo or redo operations operate on whole words - MT
 #                    - Updated find to allow bidirectional searches - MT
 #                    - Added search and replace - MT
+#  16 Dec 26  (0024) - Fixed bullet and paragraph indentation - MT
 #
 #
 #  To Do:            -
@@ -60,8 +61,8 @@ import cairo
 import gi
 
 NAME = "py-pad"
-VERSION = "0.6.0023"
-DATE = "15 Dec 26"
+VERSION = "0.6.0024"
+DATE = "16 Dec 26"
 AUTHOR = "MT"
 
 DEFAULT_WIDTH = 900
@@ -1380,13 +1381,21 @@ class _py_pad(Gtk.Window):
 
   def _setup_tags(self):
     #  Register reusable paragraph alignment, list indentation, and inline styling tags.
+    _default_tab_px = int(round(720.0 * (96.0 / 1440.0)))
+    _half_tab_px = int(round(360.0 * (96.0 / 1440.0)))
+    _default_tabs = Pango.TabArray.new(16, True)
+    for _tab_index in range(16):
+      _default_tabs.set_tab(_tab_index, Pango.TabAlign.LEFT, (_tab_index + 1) * _default_tab_px)
+    self._textview.set_tabs(_default_tabs)
+
     self._buffer.create_tag("align_left", justification=Gtk.Justification.LEFT)
     self._buffer.create_tag("align_center", justification=Gtk.Justification.CENTER)
     self._buffer.create_tag("align_right", justification=Gtk.Justification.RIGHT)
     self._buffer.create_tag("align_justify", justification=Gtk.Justification.FILL)
-    _tabs = Pango.TabArray.new(1, True)
-    _tabs.set_tab(0, Pango.TabAlign.LEFT, 36)
-    self._buffer.create_tag("list_indent", left_margin=LEFT_MARGIN, indent=-36, tabs=_tabs)
+    _list_tabs = Pango.TabArray.new(16, True)
+    for _tab_index in range(16):
+      _list_tabs.set_tab(_tab_index, Pango.TabAlign.LEFT, _tab_index * _default_tab_px)
+    self._buffer.create_tag("list_indent", left_margin=_default_tab_px, indent=-_half_tab_px, tabs=_list_tabs)
     self._buffer.create_tag("list_marker", editable=False)
     self._buffer.create_tag("bold", weight=Pango.Weight.BOLD)
     self._buffer.create_tag("italic", style=Pango.Style.ITALIC)
@@ -1479,6 +1488,9 @@ class _py_pad(Gtk.Window):
     self._apply_page_geometry()
     _vertical_adjust = self._scrolled.get_vadjustment()
     _vertical_position = _vertical_adjust.get_value() if _vertical_adjust is not None else 0.0
+    _default_tab_px = int(round(720.0 * (96.0 / 1440.0)))
+    _half_tab_px = int(round(360.0 * (96.0 / 1440.0)))
+    _left_margin_px = int(round(float(self._model.margin_left) * (96.0 / 1440.0)))
     self._syncing_view = True
     try:
       self._buffer.set_text("")
@@ -1521,19 +1533,21 @@ class _py_pad(Gtk.Window):
         if _align_tag is not None:
           self._buffer.apply_tag(_align_tag, _para_start_iter, _para_end_iter)
 
-        _left_margin_px = int(round(float(self._model.margin_left) * (96.0 / 1440.0)))
-        _user_left_px = int(round(_para.left_indent / 20.0))
-        _user_first_px = int(round(_para.first_indent / 20.0))
+        _user_left_px = int(round(float(_para.left_indent) * (96.0 / 1440.0)))
+        _user_first_px = int(round(float(_para.first_indent) * (96.0 / 1440.0)))
         _is_list = _para.list_style != "none"
         if _is_list or _user_left_px != 0 or _user_first_px != 0:
-          _total_left_px = _left_margin_px + _user_left_px
-          _total_first_px = (-36 + _user_first_px) if _is_list else _user_first_px
+          _total_left_px = _left_margin_px + (_half_tab_px if _is_list else 0) + _user_left_px
+          _total_first_px = (-_half_tab_px + _user_first_px) if _is_list else _user_first_px
           _indent_key = ("indent", _total_left_px, _total_first_px, _is_list)
           _indent_tag = self._tag_cache.get(_indent_key)
           if _indent_tag is None:
             if _is_list:
-              _tabs = Pango.TabArray.new(1, True)
-              _tabs.set_tab(0, Pango.TabAlign.LEFT, 36)
+              _tabs = Pango.TabArray.new(16, True)
+              for _tab_index in range(16):
+                _tabs.set_tab(
+                  _tab_index, Pango.TabAlign.LEFT, _half_tab_px + (_tab_index * _default_tab_px)
+                )
               _indent_tag = self._buffer.create_tag(
                 None, left_margin=_total_left_px, indent=_total_first_px, tabs=_tabs
               )
@@ -2275,16 +2289,20 @@ class _py_pad(Gtk.Window):
       _result = u"<span " + u" ".join(_attributes) + u">" + _escape_markup(_text) + u"</span>"
       return _result
 
-    def _create_paragraph_layout(_context, _paragraph_index, _content_width):
-      #  Create a configured Pango.Layout for a single paragraph in 72-DPI points.
+    def _create_paragraph_entries(_context, _paragraph_index, _content_width):
+      #  Create Pango layout entries (body and optional list marker) in 72-DPI points.
       _paragraph_item = self._model.paragraphs[_paragraph_index]
-      _marker_text = self._model._format_list_marker(_paragraph_index)
-      _is_list = _paragraph_item.list_style != "none" and len(_marker_text) > 0
+      _marker_raw = self._model._format_list_marker(_paragraph_index)
+      _marker_label = _marker_raw.rstrip(u"\t")
+      _is_list = _paragraph_item.list_style != "none" and len(_marker_label) > 0
+      _default_tab_pt = 36.0
+      _half_tab_pt = 18.0
       _left_margin_points = float(self._model.margin_left) / 20.0
       _user_left_points = float(_paragraph_item.left_indent) / 20.0
       _user_first_points = float(_paragraph_item.first_indent) / 20.0
-      _base_left_points = _left_margin_points + _user_left_points
-      _usable_width = max(1.0, _content_width - _user_left_points)
+      _list_left_points = _default_tab_pt if _is_list else 0.0
+      _base_left_points = max(0.0, _left_margin_points + _list_left_points + _user_left_points)
+      _usable_width = max(1.0, _content_width - _list_left_points - _user_left_points)
 
       _layout = _context.create_pango_layout()
       _layout.set_wrap(Pango.WrapMode.WORD_CHAR)
@@ -2299,28 +2317,37 @@ class _py_pad(Gtk.Window):
       _layout.set_alignment(_alignment_map.get(_paragraph_item.align, Pango.Alignment.LEFT))
       _layout.set_justify(_paragraph_item.align == "justify")
 
-      if _is_list:
-        _tab_array = Pango.TabArray.new(1, False)
-        _tab_array.set_tab(0, Pango.TabAlign.LEFT, 36 * Pango.SCALE)
-        _layout.set_tabs(_tab_array)
-        _layout.set_indent(int(round((-36.0 + _user_first_points) * Pango.SCALE)))
-      elif _user_first_points != 0.0:
+      _tab_array = Pango.TabArray.new(16, False)
+      for _tab_index in range(16):
+        _tab_array.set_tab(
+          _tab_index, Pango.TabAlign.LEFT, int(round((_tab_index + 1) * _default_tab_pt * Pango.SCALE))
+        )
+      _layout.set_tabs(_tab_array)
+
+      if not _is_list and _user_first_points != 0.0:
         _layout.set_indent(int(round(_user_first_points * Pango.SCALE)))
 
       _markup_chunks = []
-      if len(_marker_text) > 0:
-        _marker_run = _paragraph_item.runs[0] if _paragraph_item.runs else self._model._style_at(_paragraph_index, 0)
-        _markup_chunks.append(_build_run_markup(_marker_run, _marker_text, False))
       if _paragraph_item.runs:
         for _run in _paragraph_item.runs:
           if len(_run.text) > 0:
             _markup_chunks.append(_build_run_markup(_run, _run.text, True))
-      else:
+      if not _markup_chunks:
         _empty_run = self._model._style_at(_paragraph_index, 0)
         _markup_chunks.append(_build_run_markup(_empty_run, u" ", False))
-
       _layout.set_markup(u"".join(_markup_chunks))
-      _result = (_layout, _base_left_points)
+
+      _entries = [(_layout, _base_left_points)]
+      if _is_list:
+        _marker_layout = _context.create_pango_layout()
+        _marker_run = _paragraph_item.runs[0] if _paragraph_item.runs else self._model._style_at(_paragraph_index, 0)
+        _marker_layout.set_markup(_build_run_markup(_marker_run, _marker_label, False))
+        _marker_left_points = max(
+          0.0, _left_margin_points + _half_tab_pt + _user_left_points + _user_first_points
+        )
+        _entries.insert(0, (_marker_layout, _marker_left_points))
+
+      _result = (_layout, _entries)
       return _result
 
     def _begin_print(_print_operation, _context):
@@ -2337,9 +2364,9 @@ class _py_pad(Gtk.Window):
       _cursor_vertical = _margin_top_pt
 
       for _paragraph_index in range(len(self._model.paragraphs)):
-        _layout, _left_offset = _create_paragraph_layout(_context, _paragraph_index, _content_width)
-        PangoCairo.update_layout(_cairo_context, _layout)
-        _, _logical_rectangle = _layout.get_extents()
+        _body_layout, _entries = _create_paragraph_entries(_context, _paragraph_index, _content_width)
+        PangoCairo.update_layout(_cairo_context, _body_layout)
+        _, _logical_rectangle = _body_layout.get_extents()
         _paragraph_height = float(_logical_rectangle.height) / float(Pango.SCALE)
 
         if _current_page and (_cursor_vertical + _paragraph_height) > (_margin_top_pt + _content_height):
@@ -2347,7 +2374,9 @@ class _py_pad(Gtk.Window):
           _current_page = []
           _cursor_vertical = _margin_top_pt
 
-        _current_page.append((_layout, _left_offset, _cursor_vertical))
+        for _entry_layout, _entry_left in _entries:
+          PangoCairo.update_layout(_cairo_context, _entry_layout)
+          _current_page.append((_entry_layout, _entry_left, _cursor_vertical))
         _cursor_vertical += _paragraph_height
 
       if _current_page:
@@ -2586,7 +2615,8 @@ class _py_pad(Gtk.Window):
 
     _font_entries = []
     for _font_index, _font_name in enumerate(_fonts):
-      _font_entries.append("{\\f" + format(_font_index, "d") + "\\fnil " + _font_name + ";}")
+      _escaped_font = _font_name.replace("\\", "\\\\").replace("{", "\\{").replace("}", "\\}")
+      _font_entries.append("{\\f" + format(_font_index, "d") + "\\fnil " + _escaped_font + ";}")
     _font_table = "".join(_font_entries)
 
     _color_entries = []
@@ -2749,13 +2779,18 @@ class _py_pad(Gtk.Window):
     _text = _raw_bytes.decode("cp1252", errors="replace")
     _font_map = {0: self._model.default_font}
     for _match in re.finditer(r"\\f(\d+)\\[a-zA-Z0-9]+\s*([^;{}]+);", _text):
-      _font_map[int(_match.group(1))] = _match.group(2).strip()
+      _raw_font = _match.group(2).strip()
+      _raw_font = _raw_font.replace("\\\\", "\\").replace("\\{", "{").replace("\\}", "}")
+      _font_map[int(_match.group(1))] = _raw_font
 
     _color_map = {0: None}
-    _color_match = re.search(r"\{\\colortbl\s*;([^}]*)\}", _text)
+    _color_match = re.search(r"\{\\colortbl\s*([^}]*)\}", _text)
     if _color_match:
-      _color_index = 1
-      for _entry in _color_match.group(1).split(";"):
+      _color_entries = _color_match.group(1).split(";")
+      if len(_color_entries) > 0 and _color_entries[-1].strip() == "":
+        _color_entries = _color_entries[:-1]
+      _color_index = 0
+      for _entry in _color_entries:
         _rgb = re.search(r"\\red(\d+)\\green(\d+)\\blue(\d+)", _entry)
         if _rgb:
           _color_map[_color_index] = (
@@ -2841,11 +2876,12 @@ class _py_pad(Gtk.Window):
               _scan_index += len(_word_match.group(0))
               if not _state["skip"]:
                 if _word == "par":
-                  #  Strip list hanging geometry before starting the next paragraph.
+                  #  Strip list hanging geometry while preserving negative user list offsets.
                   _active_para = self._model.paragraphs[-1]
                   if _active_para.list_style != "none":
-                    _active_para.left_indent = max(0, _state["left_indent"] - 720)
-                    _active_para.first_indent = _state["first_indent"] + 360
+                    _hang_offset = 720 if _state["first_indent"] <= -540 else 360
+                    _active_para.left_indent = max(-360, _state["left_indent"] - 720)
+                    _active_para.first_indent = _state["first_indent"] + _hang_offset
                   else:
                     _active_para.left_indent = max(0, _state["left_indent"])
                     _active_para.first_indent = _state["first_indent"]
@@ -2862,8 +2898,9 @@ class _py_pad(Gtk.Window):
 
     _final_para = self._model.paragraphs[-1]
     if _final_para.list_style != "none":
-      _final_para.left_indent = max(0, _state["left_indent"] - 720)
-      _final_para.first_indent = _state["first_indent"] + 360
+      _hang_offset = 720 if _state["first_indent"] <= -540 else 360
+      _final_para.left_indent = max(-360, _state["left_indent"] - 720)
+      _final_para.first_indent = _state["first_indent"] + _hang_offset
     else:
       _final_para.left_indent = max(0, _state["left_indent"])
       _final_para.first_indent = _state["first_indent"]
