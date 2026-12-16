@@ -51,7 +51,7 @@
 #                    - Updated find to allow bidirectional searches - MT
 #                    - Added search and replace - MT
 #  16 Dec 26  (0024) - Fixed bullet and paragraph indentation - MT
-#
+#                    - Added paste unformatted text to menu - MT
 #
 #  To Do:            -
 #
@@ -61,7 +61,7 @@ import cairo
 import gi
 
 NAME = "py-pad"
-VERSION = "0.6.0024"
+VERSION = "0.6.0025"
 DATE = "16 Dec 26"
 AUTHOR = "MT"
 
@@ -167,7 +167,8 @@ class _paragraph(object):
     self.list_style = _list_style  # List type: "none", "bullet", "dec", "lcltr", "ucltr", "lcrm", or "ucrm".
     self.list_start = int(_list_start)  # Starting sequence number for ordered list blocks.
     self.runs = list(_runs) if _runs is not None else []  # Ordered list of _text_run instances.
-    self.left_indent = max(0, int(_left_indent))  # User left paragraph indent in twips, separate from list indent.
+    _min_left = -360 if self.list_style != "none" else 0
+    self.left_indent = max(_min_left, int(_left_indent))  # User left paragraph indent in twips (down to -360 on lists).
     self.first_indent = int(_first_indent)  # User first-line indent offset in twips (signed).
 
   def _plain_text(self):
@@ -1020,7 +1021,7 @@ class _py_pad(Gtk.Window):
         _file_menu.append(_menu_item)
     _menubar.append(_file_item)
 
-    #  Edit menu: Undo, Redo | Cut, Copy, Paste | Select All.
+    #  Edit menu: Undo, Redo | Cut, Copy, Paste, Paste Unformatted | Select All.
     _edit_menu = Gtk.Menu()
     _edit_item = Gtk.MenuItem.new_with_mnemonic("_Edit")
     _edit_item.set_submenu(_edit_menu)
@@ -1031,6 +1032,7 @@ class _py_pad(Gtk.Window):
       ("Cu_t", "edit-cut", "<Control>x", self._on_cut),
       ("_Copy", "edit-copy", "<Control>c", self._on_copy),
       ("_Paste", "edit-paste", "<Control>v", self._on_paste),
+      ("Paste _Unformatted", "edit-paste", "<Control><Shift>v", self._on_paste_text),
       (None, None, None, None),
       ("Select _All", "edit-select-all", "<Control>a", self._on_select_all)
     ]:
