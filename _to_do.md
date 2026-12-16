@@ -61,19 +61,15 @@ Shall we start with the next steps on the to do list (or let me know if you spot
   - [X] Fixed run-boundary lookup in `_document_model._style_at` so bold, italic, and underline toggle cleanly both on and off.
   - [X] Bound `Ctrl+B`, `Ctrl+I`, and `Ctrl+U` to the formatting toolbar toggle buttons.
 
-## Completed (through 0.6.0023)
+## Completed (through 0.6.0026)
 
--  **Fix bugs fixes**
+-  **Bug fixes**
   - [X] Escape `\`, `{`, and `}` when writing `_font_name` in `_serialize_rtf`, and update `\colortbl` parsing in `_deserialize_rtf` so RTF files with a non-default color entry at index `0` (no leading `;`) are parsed cleanly.
   - [X] List indent does not match first tab position — fixed across `_setup_tags`, `_sync_view_from_model`, `_deserialize_rtf`, `_serialize_rtf`, and `_on_print`.
+  - [X] Expose `_on_paste_text` in `_create_menubar` and `self._accel_group` (for example, `Edit -> Paste Unformatted` on `Ctrl+Shift+V`), since the method is already implemented on `_py_pad` without a UI binding.
+  - [X] Pass `_para.left_indent` and `_para.first_indent` when creating `_new_para` in `_document_model._insert_text` so pressing `Enter` preserves paragraph indentation on the new line.
 
 ## To Do
-
--  **Fix bugs and edge cases:**
-  - [ ] Expose `_on_paste_text` in `_create_menubar` and `self._accel_group` (for example, `Edit -> Paste Unformatted` on `Ctrl+Shift+V`), since the method is already implemented on `_py_pad` without a UI binding.
-  - [ ] Pass `_para.left_indent` and `_para.first_indent` when creating `_new_para` in `_document_model._insert_text` so pressing `Enter` preserves paragraph indentation on the new line.
-  - [ ] Remove the `continue` statement in `_document_model._apply_run_style` when `_sel_from >= _sel_to` to follow the structured-loop rule against `break`/`continue`.
-  - [ ] Guard `open(_path, "rb")` in `_load_file` against `IOError`/`OSError` for missing or unreadable files, and decide whether to keep `_on_open` clearing `self._model` and `self._current_file` before `Gtk.FileChooserDialog` runs (intentional v0.2 behavior) or defer reset until OK.
 
 -  **Tabs Tabs tops and a Tab bar:**
   - [ ] Tab stops
