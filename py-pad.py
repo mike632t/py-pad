@@ -64,6 +64,8 @@
 #                      when the page size is changed - MT
 #                    - Added page setup to the menu and use a single dialog
 #                      box for numbered lists and bullet points - MT
+#                    - Fixed double-deletion bug when typing over an active
+#                      text selection - MT
 #
 #  To Do:            -
 #
@@ -73,7 +75,7 @@ import cairo
 import gi
 
 NAME = "py-pad"
-VERSION = "0.6.0030"
+VERSION = "0.6.0031"
 DATE = "17 Dec 26"
 AUTHOR = "MT"
 
@@ -2013,17 +2015,20 @@ class _document_window(Gtk.Window):
       if not isinstance(_text, _unicode):
         _text = _text.decode("utf-8", errors="replace")
       if self._buffer.get_has_selection():
-        _start_pos, _end_pos = self._get_model_selection()
-        self._model._push_undo(_start_pos)
-        _insert_para, _insert_offset = self._model._delete_range(*(_start_pos + _end_pos))
+        #  _on_buffer_delete_range already deleted the selection in self._model; insert at its start.
+        _insert_para, _insert_offset = self._get_model_selection()[0]
       else:
         _insert_para, _insert_offset = self._iter_to_model_pos(_location)
-        if len(_text) == 1 and not _text.isspace():
-          _coalesce_key = ("insert_word", _insert_para)
-        else:
-          _coalesce_key = None
-        self._model._push_undo((_insert_para, _insert_offset), _coalesce_key)
-      _style = self._pending_style if self._pending_style is not None else self._model._style_at(_insert_para, _insert_offset)
+      if len(_text) == 1 and not _text.isspace():
+        _coalesce_key = ("insert_word", _insert_para)
+      else:
+        _coalesce_key = None
+      self._model._push_undo((_insert_para, _insert_offset), _coalesce_key)
+      _style = (
+        self._pending_style
+        if self._pending_style is not None
+        else self._model._style_at(_insert_para, _insert_offset)
+      )
       _new_pos = self._model._insert_text(_insert_para, _insert_offset, _text, _style)
       #  Preserve the active character style across a trailing newline into an empty paragraph.
       if _text.endswith(u"\n") and self._model.paragraphs[_new_pos[0]]._length() == 0:
