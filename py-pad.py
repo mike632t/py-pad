@@ -39,18 +39,18 @@
 #  13 Dec 26   0.6   - Implemented a pair of stacks to enable undo and redo
 #                      operations - MT
 #                    - Fixed crash when deleting multiple list items - MT
-#  14 Dec 26  (0015) - Added printing - MT
+#  14 Dec 26         - Added printing - MT
 #                    - Added missing icon for justified text to  formatting
 #                      toolbar - MT
 #                    - Tidied up variable names - MT
-#  15 Dec 26  (0018) - Added left and first-line paragraph indentation - MT
+#  15 Dec 26         - Added left and first-line paragraph indentation - MT
 #                    - Print preview works - MT
 #                    - Copy and paste formatted text - MT
 #                    - Group character insertions and deletions together so
 #                      undo or redo operations operate on whole words - MT
 #                    - Updated find to allow bidirectional searches - MT
 #                    - Added search and replace - MT
-#  16 Dec 26  (0024) - Fixed bullet and paragraph indentation - MT
+#  16 Dec 26         - Fixed bullet and paragraph indentation - MT
 #                    - Added paste unformatted text to menu - MT
 #                    - Preserve  paragraph indentation when inserting a new
 #                      paragraph - MT
@@ -60,8 +60,10 @@
 #                      a file containing RTF is treated as plain text) - MT
 #                    - Added two icons to the format toolbar to increase or
 #                      decrease the indentation of a paragraph - MT
-#                    - Fixed document workspace so it is resized  correctly
+#  17 Dec 26  (0029) - Fixed document workspace so it is resized  correctly
 #                      when the page size is changed - MT
+#                    - Added page setup to the menu and use a single dialog
+#                      box for numbered lists and bullet points - MT
 #
 #  To Do:            -
 #
@@ -71,7 +73,7 @@ import cairo
 import gi
 
 NAME = "py-pad"
-VERSION = "0.6.0029"
+VERSION = "0.6.0030"
 DATE = "17 Dec 26"
 AUTHOR = "MT"
 
@@ -254,7 +256,7 @@ class _document_model(object):
     return _result
 
   def _push_undo(self, _cursor_pos=(0, 0), _coalesce_key=None):
-    #  Save the current document paragraphs and cursor position, coalescing matching edit groups.
+    #  Save the current paragraphs, page geometry, and cursor position, coalescing matching edit groups.
     _should_push = True
     _last_key = getattr(self, "_last_undo_key", None)
     if (
@@ -264,32 +266,57 @@ class _document_model(object):
     ):
       _should_push = False
     if _should_push:
-      self._undo_stack.append((self._clone_paragraphs(), _cursor_pos))
+      _page_geom = (
+        self.paper_width, self.paper_height,
+        self.margin_left, self.margin_right,
+        self.margin_top, self.margin_bottom
+      )
+      self._undo_stack.append((self._clone_paragraphs(), _page_geom, _cursor_pos))
       if len(self._undo_stack) > 100:
         del self._undo_stack[0]
     self._last_undo_key = _coalesce_key
     self._redo_stack = []
 
   def _undo(self, _current_cursor=(0, 0)):
-    #  Restore the previous snapshot from _undo_stack, break coalescing, and return its cursor.
+    #  Restore the previous snapshot (including page geometry) from _undo_stack and break coalescing.
     _result = None
     self._last_undo_key = None
     if self._undo_stack:
-      self._redo_stack.append((self._clone_paragraphs(), _current_cursor))
-      _paras, _pos = self._undo_stack.pop()
+      _current_geom = (
+        self.paper_width, self.paper_height,
+        self.margin_left, self.margin_right,
+        self.margin_top, self.margin_bottom
+      )
+      self._redo_stack.append((self._clone_paragraphs(), _current_geom, _current_cursor))
+      _paras, _page_geom, _pos = self._undo_stack.pop()
       self.paragraphs = _paras
+      (
+        self.paper_width, self.paper_height,
+        self.margin_left, self.margin_right,
+        self.margin_top, self.margin_bottom
+      ) = _page_geom
       self.modified = True
       _result = _pos
     return _result
 
   def _redo(self, _current_cursor=(0, 0)):
-    #  Re-apply the most recently undone snapshot from _redo_stack and break coalescing.
+    #  Re-apply the most recently undone snapshot (including page geometry) from _redo_stack.
     _result = None
     self._last_undo_key = None
     if self._redo_stack:
-      self._undo_stack.append((self._clone_paragraphs(), _current_cursor))
-      _paras, _pos = self._redo_stack.pop()
+      _current_geom = (
+        self.paper_width, self.paper_height,
+        self.margin_left, self.margin_right,
+        self.margin_top, self.margin_bottom
+      )
+      self._undo_stack.append((self._clone_paragraphs(), _current_geom, _current_cursor))
+      _paras, _page_geom, _pos = self._redo_stack.pop()
       self.paragraphs = _paras
+      (
+        self.paper_width, self.paper_height,
+        self.margin_left, self.margin_right,
+        self.margin_top, self.margin_bottom
+      ) = _page_geom
       self.modified = True
       _result = _pos
     return _result
@@ -1083,7 +1110,7 @@ class _document_window(Gtk.Window):
     #  with optional desktop menu icons.
     _menubar = Gtk.MenuBar()
 
-    #  File menu: New, Open, Save, Save As, Print, Exit.
+    #  File menu: New, Open, Save, Save As, Page Setup, Print, Exit.
     _file_menu = Gtk.Menu()
     _file_item = Gtk.MenuItem.new_with_mnemonic("_File")
     _file_item.set_submenu(_file_menu)
@@ -1093,6 +1120,7 @@ class _document_window(Gtk.Window):
       ("_Save", "document-save", "<Control>s", self._on_save),
       ("Save _As...", "document-save-as", None, self._on_save_as),
       (None, None, None, None),
+      ("Page Set_up...", "document-page-setup", None, self._on_page_dialog),
       ("_Print...", "document-print", "<Control>p", self._on_print),
       (None, None, None, None),
       ("E_xit", "application-exit", "<Control>q", self._on_quit)
@@ -1187,17 +1215,15 @@ class _document_window(Gtk.Window):
     _view_menu.append(_check_format_toolbar)
     _menubar.append(_view_item)
 
-    #  Format menu: Font, Bullet Style, Numbering, Paragraph (reuse 16x16 list pixbufs).
+    #  Format menu: Font, Paragraph, Bullets and Numbering (reuse 16x16 list pixbuf).
     _format_menu = Gtk.Menu()
     _format_item = Gtk.MenuItem.new_with_mnemonic("F_ormat")
     _format_item.set_submenu(_format_menu)
-    _bullet_pix = self._make_list_icon("bullet").scale_simple(16, 16, GdkPixbuf.InterpType.BILINEAR)
-    _num_pix = self._make_list_icon("dec").scale_simple(16, 16, GdkPixbuf.InterpType.BILINEAR)
+    _list_pix = self._make_list_icon("dec").scale_simple(16, 16, GdkPixbuf.InterpType.BILINEAR)
     for _label, _icon, _callback in [
       ("_Font...", "preferences-desktop-font", self._on_font_dialog),
-      ("_Bullet Style", _bullet_pix, lambda _widget: self._toggle_list("bullet")),
-      ("_Numbering...", _num_pix, self._on_format_numbering_dialog),
-      ("_Paragraph...", "format-justify-left", self._on_paragraph_dialog)
+      ("_Paragraph...", "format-justify-left", self._on_paragraph_dialog),
+      ("_Bullets and Numbering...", _list_pix, self._on_list_dialog)
     ]:
       _menu_item = self._make_menu_item(_label, _icon, None)
       _menu_item.connect("activate", _callback)
@@ -1323,32 +1349,39 @@ class _document_window(Gtk.Window):
     _toolbar.insert(_spacer_font, -1)
 
     #  Compact icon-only list style combo box placed directly after font size.
-    _list_store = Gtk.ListStore(str, GdkPixbuf.Pixbuf)
-    for _code in ["none", "bullet", "dec", "lcltr", "ucltr", "lcrm", "ucrm"]:
-      _list_store.append([_code, self._make_list_icon(_code)])
-    self._list_combo = Gtk.ComboBox.new_with_model(_list_store)
-    self._list_combo.set_size_request(56, -1)  # Lock width so hover CSS cannot shrink it.
-    _pixbuf_renderer = Gtk.CellRendererPixbuf()
-    self._list_combo.pack_start(_pixbuf_renderer, False)
-    self._list_combo.add_attribute(_pixbuf_renderer, "pixbuf", 1)
-    self._list_combo.set_active(0)
+    self._list_combo = self._build_list_style_combo()
     self._list_combo.set_tooltip_text("List Style")
     self._list_combo.connect("changed", self._on_list_combo_changed)
     _tool_item_list = Gtk.ToolItem()
     _tool_item_list.add(self._list_combo)
     _toolbar.insert(_tool_item_list, -1)
 
-    _spacer_font = Gtk.SeparatorToolItem()
-    _spacer_font.set_draw(False)
-    _spacer_font.set_size_request(5, -1)  # Force 5px gap.
-    _toolbar.insert(_spacer_font, -1)
+#     _list_store = Gtk.ListStore(str, GdkPixbuf.Pixbuf)
+#     for _code in ["none", "bullet", "dec", "lcltr", "ucltr", "lcrm", "ucrm"]:
+#       _list_store.append([_code, self._make_list_icon(_code)])
+#     self._list_combo = Gtk.ComboBox.new_with_model(_list_store)
+#     self._list_combo.set_size_request(56, -1)  # Lock width so hover CSS cannot shrink it.
+#     _pixbuf_renderer = Gtk.CellRendererPixbuf()
+#     self._list_combo.pack_start(_pixbuf_renderer, False)
+#     self._list_combo.add_attribute(_pixbuf_renderer, "pixbuf", 1)
+#     self._list_combo.set_active(0)
+#     self._list_combo.set_tooltip_text("List Style")
+#     self._list_combo.connect("changed", self._on_list_combo_changed)
+#     _tool_item_list = Gtk.ToolItem()
+#     _tool_item_list.add(self._list_combo)
+#     _toolbar.insert(_tool_item_list, -1)
 
-    _toolbar.insert(Gtk.SeparatorToolItem(), -1)  # Visible vertical bar.
+#     _spacer_font = Gtk.SeparatorToolItem()
+#     _spacer_font.set_draw(False)
+#     _spacer_font.set_size_request(5, -1)  # Force 5px gap.
+#     _toolbar.insert(_spacer_font, -1)
 
-    _spacer_font = Gtk.SeparatorToolItem()
-    _spacer_font.set_draw(False)
-    _spacer_font.set_size_request(5, -1)  # Force 5px gap.
-    _toolbar.insert(_spacer_font, -1)
+#     _toolbar.insert(Gtk.SeparatorToolItem(), -1)  # Visible vertical bar.
+
+#     _spacer_font = Gtk.SeparatorToolItem()
+#     _spacer_font.set_draw(False)
+#     _spacer_font.set_size_request(5, -1)  # Force 5px gap.
+#     _toolbar.insert(_spacer_font, -1)
 
     #  Bold, italic, underline, and colour toggle/action buttons.
     self._button_bold = Gtk.ToggleToolButton()
@@ -1455,6 +1488,46 @@ class _document_window(Gtk.Window):
         _style.rgba = _rgba
         self._pending_style = _style
     _dialog.destroy()
+
+  def _build_list_style_combo(self):
+    #  Build a Gtk.ComboBox storing list style codes in column 0 and display labels in column 1.
+    _styles = [
+      ("none", "None"), ("bullet", "Bullet"), ("dec", "1, 2, 3"),
+      ("lcltr", "a, b, c"), ("ucltr", "A, B, C"), ("lcrm", "i, ii, iii"), ("ucrm", "I, II, III")
+    ]
+    _list_store = Gtk.ListStore(str, str)
+    for _code, _label in _styles:
+      _list_store.append([_code, _label])
+    _combo = Gtk.ComboBox.new_with_model(_list_store)
+    _combo.set_size_request(72, -1)
+    #_combo.set_valign(Gtk.Align.CENTER)
+    _text_renderer = Gtk.CellRendererText()
+    _combo.pack_start(_text_renderer, True)
+    _combo.add_attribute(_text_renderer, "text", 1)
+    _combo.set_active(0)
+    _result = _combo
+    return _result
+
+#   def _build_list_style_combo(self, _show_labels=False):
+#     #  Build a Gtk.ComboBox populated with Cairo list thumbnails and optional text labels.
+#     _styles = [
+#       ("none", "None"), ("bullet", "Bullet"), ("dec", "1, 2, 3"),
+#       ("lcltr", "a, b, c"), ("ucltr", "A, B, C"), ("lcrm", "i, ii, iii"), ("ucrm", "I, II, III")
+#     ]
+#     _list_store = Gtk.ListStore(str, GdkPixbuf.Pixbuf, str)
+#     for _code, _label in _styles:
+#       _list_store.append([_code, self._make_list_icon(_code), _label])
+#     _combo = Gtk.ComboBox.new_with_model(_list_store)
+#     _pixbuf_renderer = Gtk.CellRendererPixbuf()
+#     _combo.pack_start(_pixbuf_renderer, False)
+#     _combo.add_attribute(_pixbuf_renderer, "pixbuf", 1)
+#     if _show_labels:
+#       _text_renderer = Gtk.CellRendererText()
+#       _combo.pack_start(_text_renderer, True)
+#       _combo.add_attribute(_text_renderer, "text", 2)
+#     _combo.set_active(0)
+#     _result = _combo
+#     return _result
 
   def _make_list_icon(self, _style):
     #  Draw a 24x24 Cairo pixbuf thumbnail representing the given list style for the combo box.
@@ -1622,7 +1695,11 @@ class _document_window(Gtk.Window):
             _marker_run = self._pending_style
           else:
             _marker_run = self._model._style_at(_para_index, 0)
-          _marker_tags.extend(self._get_run_tags(_marker_run))
+          _marker_style = _marker_run._clone(_marker_run.text)
+          _marker_style.bold = False
+          _marker_style.italic = False
+          _marker_style.underline = False
+          _marker_tags.extend(self._get_run_tags(_marker_style))
           self._buffer.insert_with_tags(_insert_iter, _marker, *_marker_tags)
 
         for _run in _para.runs:
@@ -2366,36 +2443,206 @@ class _document_window(Gtk.Window):
           self._sync_toolbar_to_cursor()
     _dialog.destroy()
 
-  def _on_format_numbering_dialog(self, _widget):
+  def _on_list_dialog(self, _widget):
     #  Configure list style and starting sequence number on the selected paragraphs.
     _start_pos, _end_pos = self._get_model_selection()
-    _para = self._model.paragraphs[_start_pos[0]]
-    _dialog = Gtk.Dialog(title="Numbering", parent=self, flags=Gtk.DialogFlags.MODAL)
+    _paragraph_item = self._model.paragraphs[_start_pos[0]]
+
+    _dialog = Gtk.Dialog(title="Bullets and Numbering", parent=self, flags=Gtk.DialogFlags.MODAL)
     _dialog.add_buttons(Gtk.STOCK_CANCEL, Gtk.ResponseType.CANCEL, Gtk.STOCK_OK, Gtk.ResponseType.OK)
-    _box = _dialog.get_content_area()
-    _styles = [("none", "None"), ("bullet", "Bullet"), ("dec", "1, 2, 3"),
-               ("lcltr", "a, b, c"), ("ucltr", "A, B, C"), ("lcrm", "i, ii, iii"), ("ucrm", "I, II, III")]
-    _combo = Gtk.ComboBoxText()
-    for _index, (_code, _label) in enumerate(_styles):
-      _combo.append_text(_label)
-      if _code == _para.list_style:
-        _combo.set_active(_index)
-    if _combo.get_active() < 0:
-      _combo.set_active(2)
-    _spin = Gtk.SpinButton.new_with_range(1, 9999, 1)
-    _spin.set_value(_para.list_start)
-    _box.pack_start(Gtk.Label(label="Style:"), False, False, 4)
-    _box.pack_start(_combo, False, False, 4)
-    _box.pack_start(Gtk.Label(label="Start at:"), False, False, 4)
-    _box.pack_start(_spin, False, False, 4)
+    _dialog.set_default_response(Gtk.ResponseType.OK)
+    _content = _dialog.get_content_area()
+    _content.set_spacing(8)
+    _content.set_margin_top(12)
+    _content.set_margin_bottom(10)
+    _content.set_margin_start(12)
+    _content.set_margin_end(12)
+
+    _row_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+    _content.pack_start(_row_box, False, False, 0)
+
+    _start_label = Gtk.Label(label="Start at:")
+    _start_spin = Gtk.SpinButton.new_with_range(1, 9999, 1)
+    _start_spin.set_value(_paragraph_item.list_start)
+    _start_spin.set_activates_default(True)
+
+    _style_label = Gtk.Label(label="Style:")
+    _style_combo = self._build_list_style_combo()
+    #_style_combo.set_valign(Gtk.Align.CENTER)
+    _toolbar_combo_width = self._list_combo.get_allocated_width()
+    if _toolbar_combo_width > 1:
+      _style_combo.set_size_request(_toolbar_combo_width, -1)
+    _style_combo.set_tooltip_text("List Style")
+    _style_model = _style_combo.get_model()
+    _matched_index = 2
+    for _index in range(len(_style_model)):
+      if _style_model[_index][0] == _paragraph_item.list_style:
+        _matched_index = _index
+    _style_combo.set_active(_matched_index)
+
+    _row_box.pack_start(_style_label, False, False, 0)
+    _row_box.pack_start(_style_combo, False, False, 0)
+    _row_box.pack_start(_start_label, False, False, 0)
+    _row_box.pack_start(_start_spin, False, False, 0)
+
     _dialog.show_all()
     if _dialog.run() == Gtk.ResponseType.OK:
-      _chosen_code = _styles[_combo.get_active()][0]
-      _start_num = _spin.get_value_as_int()
+      _active_iter = _style_combo.get_active_iter()
+      _chosen_code = _style_model.get_value(_active_iter, 0) if _active_iter is not None else "none"
+      _start_num = _start_spin.get_value_as_int()
       self._model._push_undo(_start_pos)
-      self._model._apply_paragraph_style(_start_pos[0], _end_pos[0], _list_style=_chosen_code, _list_start=_start_num)
+      self._model._apply_paragraph_style(
+        _start_pos[0], _end_pos[0], _list_style=_chosen_code, _list_start=_start_num
+      )
       self._sync_view_from_model(_start_pos, _end_pos)
     _dialog.destroy()
+    _result = None
+    return _result
+
+  def _on_page_dialog(self, _widget):
+    #  Display the Page setup dialog to configure paper size, orientation, and margins in inches.
+    (_start_para, _start_offset), (_end_para, _end_offset) = self._get_model_selection()
+
+    _dialog = Gtk.Dialog(title="Page", parent=self, flags=Gtk.DialogFlags.MODAL)
+    _dialog.add_buttons(Gtk.STOCK_CANCEL, Gtk.ResponseType.CANCEL, Gtk.STOCK_OK, Gtk.ResponseType.OK)
+    _dialog.set_default_response(Gtk.ResponseType.OK)
+    _content = _dialog.get_content_area()
+    _content.set_spacing(8)
+    _content.set_margin_top(10)
+    _content.set_margin_bottom(10)
+    _content.set_margin_start(12)
+    _content.set_margin_end(12)
+
+    _paper_frame = Gtk.Frame(label="Paper")
+    _paper_grid = Gtk.Grid()
+    _paper_grid.set_row_spacing(6)
+    _paper_grid.set_column_spacing(10)
+    _paper_grid.set_margin_top(8)
+    _paper_grid.set_margin_bottom(8)
+    _paper_grid.set_margin_start(10)
+    _paper_grid.set_margin_end(10)
+    _paper_frame.add(_paper_grid)
+    _content.pack_start(_paper_frame, False, False, 0)
+
+    _paper_width_pt = float(self._model.paper_width) / 20.0
+    _paper_height_pt = float(self._model.paper_height) / 20.0
+    _is_landscape = _paper_width_pt > _paper_height_pt
+    _base_width_pt = _paper_height_pt if _is_landscape else _paper_width_pt
+    _base_height_pt = _paper_width_pt if _is_landscape else _paper_height_pt
+    _current_paper = self._resolve_paper_size(_base_width_pt, _base_height_pt)
+
+    _paper_sizes = Gtk.PaperSize.get_paper_sizes(False)
+    if _current_paper.is_custom():
+      _paper_sizes.insert(0, _current_paper)
+
+    _size_combo = Gtk.ComboBoxText()
+    _active_size_index = 0
+    for _index, _candidate in enumerate(_paper_sizes):
+      _size_combo.append_text(_candidate.get_display_name())
+      if _candidate.get_name() == _current_paper.get_name():
+        _active_size_index = _index
+    _size_combo.set_active(_active_size_index)
+
+    _orient_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
+    _portrait_radio = Gtk.RadioButton.new_with_mnemonic_from_widget(None, "_Portrait")
+    _landscape_radio = Gtk.RadioButton.new_with_mnemonic_from_widget(_portrait_radio, "_Landscape")
+    if _is_landscape:
+      _landscape_radio.set_active(True)
+    else:
+      _portrait_radio.set_active(True)
+    _orient_box.pack_start(_portrait_radio, False, False, 0)
+    _orient_box.pack_start(_landscape_radio, False, False, 0)
+
+    _size_label = Gtk.Label(label="Size:")
+    _size_label.set_halign(Gtk.Align.START)
+    _orient_label = Gtk.Label(label="Orientation:")
+    _orient_label.set_halign(Gtk.Align.START)
+    _paper_grid.attach(_size_label, 0, 0, 1, 1)
+    _paper_grid.attach(_size_combo, 1, 0, 1, 1)
+    _paper_grid.attach(_orient_label, 0, 1, 1, 1)
+    _paper_grid.attach(_orient_box, 1, 1, 1, 1)
+
+    _margin_frame = Gtk.Frame(label="Margins (inches)")
+    _margin_grid = Gtk.Grid()
+    _margin_grid.set_row_spacing(6)
+    _margin_grid.set_column_spacing(10)
+    _margin_grid.set_margin_top(8)
+    _margin_grid.set_margin_bottom(8)
+    _margin_grid.set_margin_start(10)
+    _margin_grid.set_margin_end(10)
+    _margin_frame.add(_margin_grid)
+    _content.pack_start(_margin_frame, False, False, 0)
+
+    def _make_margin_spin(_twips_value):
+      #  Build a bounded margin spin button initialized from twips to inches.
+      _adjustment = Gtk.Adjustment(
+        value=round(float(_twips_value) / 1440.0, 2),
+        lower=0.0, upper=4.0, step_increment=0.05, page_increment=0.25
+      )
+      _spin = Gtk.SpinButton(adjustment=_adjustment, climb_rate=0.05, digits=2)
+      _spin.set_activates_default(True)
+      _result = _spin
+      return _result
+
+    _left_spin = _make_margin_spin(self._model.margin_left)
+    _right_spin = _make_margin_spin(self._model.margin_right)
+    _top_spin = _make_margin_spin(self._model.margin_top)
+    _bottom_spin = _make_margin_spin(self._model.margin_bottom)
+
+    _margin_grid.attach(Gtk.Label(label="Left:", xalign=0.0), 0, 0, 1, 1)
+    _margin_grid.attach(_left_spin, 1, 0, 1, 1)
+    _margin_grid.attach(Gtk.Label(label="Right:", xalign=0.0), 2, 0, 1, 1)
+    _margin_grid.attach(_right_spin, 3, 0, 1, 1)
+    _margin_grid.attach(Gtk.Label(label="Top:", xalign=0.0), 0, 1, 1, 1)
+    _margin_grid.attach(_top_spin, 1, 1, 1, 1)
+    _margin_grid.attach(Gtk.Label(label="Bottom:", xalign=0.0), 2, 1, 1, 1)
+    _margin_grid.attach(_bottom_spin, 3, 1, 1, 1)
+
+    _dialog.show_all()
+    if _dialog.run() == Gtk.ResponseType.OK:
+      _chosen_index = max(0, _size_combo.get_active())
+      _chosen_paper = _paper_sizes[_chosen_index]
+      _chosen_width_pt = float(_chosen_paper.get_width(Gtk.Unit.POINTS))
+      _chosen_height_pt = float(_chosen_paper.get_height(Gtk.Unit.POINTS))
+      if _landscape_radio.get_active():
+        _chosen_width_pt, _chosen_height_pt = _chosen_height_pt, _chosen_width_pt
+
+      _new_width_twips = int(round(_chosen_width_pt * 20.0))
+      _new_height_twips = int(round(_chosen_height_pt * 20.0))
+      _new_left_twips = int(round(_left_spin.get_value() * 1440.0))
+      _new_right_twips = int(round(_right_spin.get_value() * 1440.0))
+      _new_top_twips = int(round(_top_spin.get_value() * 1440.0))
+      _new_bottom_twips = int(round(_bottom_spin.get_value() * 1440.0))
+
+      #  Ensure left + right margins leave at least 1440 twips (1 inch) of printable width.
+      if (_new_left_twips + _new_right_twips) >= (_new_width_twips - 1440):
+        _new_left_twips = min(_new_left_twips, max(0, (_new_width_twips - 1440) // 2))
+        _new_right_twips = min(_new_right_twips, max(0, (_new_width_twips - 1440) // 2))
+      if (_new_top_twips + _new_bottom_twips) >= (_new_height_twips - 1440):
+        _new_top_twips = min(_new_top_twips, max(0, (_new_height_twips - 1440) // 2))
+        _new_bottom_twips = min(_new_bottom_twips, max(0, (_new_height_twips - 1440) // 2))
+
+      if (
+        _new_width_twips != self._model.paper_width
+        or _new_height_twips != self._model.paper_height
+        or _new_left_twips != self._model.margin_left
+        or _new_right_twips != self._model.margin_right
+        or _new_top_twips != self._model.margin_top
+        or _new_bottom_twips != self._model.margin_bottom
+      ):
+        self._model._push_undo((_start_para, _start_offset))
+        self._model.paper_width = _new_width_twips
+        self._model.paper_height = _new_height_twips
+        self._model.margin_left = _new_left_twips
+        self._model.margin_right = _new_right_twips
+        self._model.margin_top = _new_top_twips
+        self._model.margin_bottom = _new_bottom_twips
+        self._model.modified = True
+        self._sync_view_from_model((_end_para, _end_offset), (_start_para, _start_offset))
+
+    _dialog.destroy()
+    _result = None
+    return _result
 
   def _on_paragraph_dialog(self, _widget):
     #  Display the Paragraph formatting dialog using inches (1440 twips/inch) for indentation.
@@ -2552,6 +2799,28 @@ class _document_window(Gtk.Window):
       _base_left_points = max(0.0, _left_margin_points + _list_left_points + _user_left_points)
       _usable_width = max(1.0, _content_width - _list_left_points - _user_left_points)
 
+      _marker_entry = None
+      if _is_list:
+        _marker_layout = _context.create_pango_layout()
+        _base_marker_run = _paragraph_item.runs[0] if _paragraph_item.runs else self._model._style_at(_paragraph_index, 0)
+        _marker_run = _base_marker_run._clone(_base_marker_run.text)
+        _marker_run.bold = False
+        _marker_run.italic = False
+        _marker_run.underline = False
+        _marker_layout.set_markup(_build_run_markup(_marker_run, _marker_label, False))
+        _marker_left_points = max(
+          0.0, _left_margin_points + _half_tab_pt + _user_left_points + _user_first_points
+        )
+        _, _marker_logical = _marker_layout.get_extents()
+        _marker_width_pt = float(_marker_logical.width) / float(Pango.SCALE)
+        _marker_right_offset = (_marker_left_points - _left_margin_points) + _marker_width_pt
+        _target_offset = _list_left_points + _user_left_points
+        while _marker_right_offset >= _target_offset:
+          _target_offset += _default_tab_pt
+        _base_left_points = max(0.0, _left_margin_points + _target_offset)
+        _usable_width = max(1.0, _content_width - _target_offset)
+        _marker_entry = (_marker_layout, _marker_left_points)
+
       _layout = _context.create_pango_layout()
       _layout.set_wrap(Pango.WrapMode.WORD_CHAR)
       _layout.set_width(int(round(_usable_width * Pango.SCALE)))
@@ -2586,14 +2855,8 @@ class _document_window(Gtk.Window):
       _layout.set_markup(u"".join(_markup_chunks))
 
       _entries = [(_layout, _base_left_points)]
-      if _is_list:
-        _marker_layout = _context.create_pango_layout()
-        _marker_run = _paragraph_item.runs[0] if _paragraph_item.runs else self._model._style_at(_paragraph_index, 0)
-        _marker_layout.set_markup(_build_run_markup(_marker_run, _marker_label, False))
-        _marker_left_points = max(
-          0.0, _left_margin_points + _half_tab_pt + _user_left_points + _user_first_points
-        )
-        _entries.insert(0, (_marker_layout, _marker_left_points))
+      if _marker_entry is not None:
+        _entries.insert(0, _marker_entry)
 
       _result = (_layout, _entries)
       return _result
@@ -2618,6 +2881,7 @@ class _document_window(Gtk.Window):
       _new_height_twips = int(round(_physical_height_pt * 20.0))
       if _new_width_twips != self._model.paper_width or _new_height_twips != self._model.paper_height:
         _sel_start, _sel_end = self._get_model_selection()
+        self._model._push_undo(_sel_start)
         self._model.paper_width = _new_width_twips
         self._model.paper_height = _new_height_twips
         self._model.modified = True
