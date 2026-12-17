@@ -60,6 +60,8 @@
 #                      a file containing RTF is treated as plain text) - MT
 #                    - Added two icons to the format toolbar to increase or
 #                      decrease the indentation of a paragraph - MT
+#                    - Fixed document workspace so it is resized  correctly
+#                      when the page size is changed - MT
 #
 #  To Do:            -
 #
@@ -69,14 +71,16 @@ import cairo
 import gi
 
 NAME = "py-pad"
-VERSION = "0.6.0026"
-DATE = "16 Dec 26"
+VERSION = "0.6.0029"
+DATE = "17 Dec 26"
 AUTHOR = "MT"
 
-DEFAULT_WIDTH = 900
+DEFAULT_WIDTH = 900  # Initial windows size
 DEFAULT_HEIGHT = 750
 PAGE_WIDTH = 680
+PAPER_WIDTH = 11906  # A4 paper width in twips (210 mm / 595.3 pt).
 PAGE_HEIGHT = 900
+PAPER_HEIGHT = 16838  # A4 paper height in twips (297 mm / 841.9 pt).
 TOP_MARGIN = 50
 BOTTOM_MARGIN = 50
 LEFT_MARGIN = 50
@@ -209,8 +213,8 @@ class _document_model(object):
     #  Initialize document defaults, paragraph list, page geometry in twips, and undo stacks.
     self.default_font = _default_font  # Base font family name for unstyled text.
     self.default_size = float(_default_size)  # Base point size for unstyled text.
-    self.paper_width = 11906  # A4 paper width in twips (210 mm / 595.3 pt).
-    self.paper_height = 16838  # A4 paper height in twips (297 mm / 841.9 pt).
+    self.paper_width = PAPER_WIDTH  # A4 paper width in twips (210 mm / 595.3 pt).
+    self.paper_height = PAPER_HEIGHT  # A4 paper height in twips (297 mm / 841.9 pt).
     self.margin_left = LEFT_MARGIN * 20  # Left page margin in twips (20 twips per pt).
     self.margin_right = RIGHT_MARGIN * 20  # Right page margin in twips (20 twips per pt).
     self.margin_top = TOP_MARGIN * 20  # Top page margin in twips (20 twips per pt).
@@ -223,8 +227,8 @@ class _document_model(object):
 
   def _clear(self):
     #  Reset the document, page geometry, and undo stacks back to default A4 settings.
-    self.paper_width = 11906  # A4 paper width in twips (210 mm / 595.3 pt).
-    self.paper_height = 16838  # A4 paper height in twips (297 mm / 841.9 pt).
+    self.paper_width = PAPER_WIDTH  # A4 paper width in twips (210 mm / 595.3 pt).
+    self.paper_height = PAPER_HEIGHT  # A4 paper height in twips (297 mm / 841.9 pt).
     self.margin_left = LEFT_MARGIN * 20  # Left page margin in twips (20 twips per pt).
     self.margin_right = RIGHT_MARGIN * 20  # Right page margin in twips (20 twips per pt).
     self.margin_top = TOP_MARGIN * 20  # Top page margin in twips (20 twips per pt).
@@ -569,6 +573,23 @@ class _document_model(object):
     _result = None
     return _result
 
+class _page_text_view(Gtk.TextView):
+  #  Gtk.TextView subclass that enforces an exact sheet width so shrinking paper sizes re-wraps text.
+
+  def __init__(self):
+    super(_page_text_view, self).__init__()
+    self._sheet_width = PAGE_WIDTH
+
+  def _set_sheet_width(self, _width):
+    #  Store the target sheet width in pixels and trigger an immediate GTK layout pass.
+    self._sheet_width = max(200, int(_width))
+    self.queue_resize()
+
+  def do_get_preferred_width(self):
+    #  Report identical minimum and natural width so parent containers never expand or refuse to shrink.
+    _result = (self._sheet_width, self._sheet_width)
+    return _result
+
 #
 #-- Main GTK3 Window & View Renderer (preserving original WordPad UI).
 #
@@ -636,16 +657,17 @@ class _document_window(Gtk.Window):
     self._scrolled.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
     self._scrolled.get_style_context().add_class("desk-backdrop")
     _vbox.pack_start(self._scrolled, True, True, 0)
-    #  Center the fixed-width white paper sheet inside the grey desk backdrop.
-    _page_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL)
-    _page_box.set_halign(Gtk.Align.CENTER)
-    _page_box.set_margin_top(20)
-    _page_box.set_margin_bottom(20)
-    _page_box.set_margin_start(20)
-    _page_box.set_margin_end(20)
 
-    #  Create the document Gtk.TextView styled as a physical sheet of paper.
-    self._textview = Gtk.TextView()
+    #  Center the fixed-width white paper sheet inside the grey desk backdrop.
+    self._page_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL)
+    self._page_box.set_halign(Gtk.Align.CENTER)
+    self._page_box.set_margin_top(20)
+    self._page_box.set_margin_bottom(20)
+    self._page_box.set_margin_start(20)
+    self._page_box.set_margin_end(20)
+
+    #  Create the document _page_text_view styled as a physical sheet of paper.
+    self._textview = _page_text_view()
     self._textview.set_wrap_mode(Gtk.WrapMode.WORD_CHAR)
     self._textview.set_size_request(PAGE_WIDTH, PAGE_HEIGHT)
     self._textview.set_left_margin(LEFT_MARGIN)
@@ -675,8 +697,8 @@ class _document_window(Gtk.Window):
       lambda _widget: (_widget.stop_emission_by_name("paste-clipboard"), self._on_paste(_widget))
     )
 
-    _page_box.pack_start(self._textview, False, False, 0)
-    self._scrolled.add(_page_box)
+    self._page_box.pack_start(self._textview, False, False, 0)
+    self._scrolled.add(self._page_box)
 
     self.connect("delete-event", self._on_window_delete)
 
@@ -713,8 +735,14 @@ class _document_window(Gtk.Window):
     .document-page {
       background-color: #ffffff;
       color: #000000;
-      border: 1px solid #404040;
+      border: none;
       box-shadow: 3px 3px 6px rgba(0, 0, 0, 0.4);
+    }
+    .document-page undershoot.left,
+    .document-page undershoot.right,
+    .document-page undershoot.top,
+    .document-page undershoot.bottom {
+      background: none;
     }
     """
     _provider = Gtk.CssProvider()
@@ -734,13 +762,37 @@ class _document_window(Gtk.Window):
     _right_pixels = max(0, int(round(float(self._model.margin_right) * _pixels_per_twip)))
     _top_pixels = max(0, int(round(float(self._model.margin_top) * _pixels_per_twip)))
     _bottom_pixels = max(0, int(round(float(self._model.margin_bottom) * _pixels_per_twip)))
+    self._page_box.set_size_request(_sheet_width, _sheet_height)
+    self._textview._set_sheet_width(_sheet_width)
     self._textview.set_size_request(_sheet_width, _sheet_height)
     self._textview.set_left_margin(_left_pixels)
     self._textview.set_right_margin(_right_pixels)
     self._textview.set_top_margin(_top_pixels)
     self._textview.set_bottom_margin(_bottom_pixels)
     self._textview.set_indent(0)
+    self._textview.set_wrap_mode(Gtk.WrapMode.NONE)
+    self._textview.set_wrap_mode(Gtk.WrapMode.WORD_CHAR)
+    self._textview.queue_resize()
+    self._page_box.queue_resize()
     _result = (_sheet_width, _sheet_height)
+    return _result
+
+  def _resolve_paper_size(self, _base_width_pt, _base_height_pt):
+    #  Match portrait dimensions in points against GTK's standard paper sizes, or create a custom one.
+    _matched_size = None
+    _best_delta = 2.0
+    for _candidate in Gtk.PaperSize.get_paper_sizes(False):
+      _candidate_width = _candidate.get_width(Gtk.Unit.POINTS)
+      _candidate_height = _candidate.get_height(Gtk.Unit.POINTS)
+      _delta = max(abs(_base_width_pt - _candidate_width), abs(_base_height_pt - _candidate_height))
+      if _delta < _best_delta:
+        _best_delta = _delta
+        _matched_size = _candidate
+    if _matched_size is None:
+      _matched_size = Gtk.PaperSize.new_custom(
+        "py-pad-custom", "Document Page", _base_width_pt, _base_height_pt, Gtk.Unit.POINTS
+      )
+    _result = _matched_size
     return _result
 
   def _find_match(self, _query, _direction=1, _from_pos=None, _case_sensitive=False):
@@ -2433,21 +2485,21 @@ class _document_window(Gtk.Window):
     _page_setup = Gtk.PageSetup()
     _paper_width_pt = float(self._model.paper_width) / 20.0
     _paper_height_pt = float(self._model.paper_height) / 20.0
-    if abs(_paper_width_pt - 595.3) < 2.0 and abs(_paper_height_pt - 841.9) < 2.0:
-      _paper_size = Gtk.PaperSize.new("iso_a4")
-    elif abs(_paper_width_pt - 612.0) < 2.0 and abs(_paper_height_pt - 792.0) < 2.0:
-      _paper_size = Gtk.PaperSize.new("na_letter")
-    else:
-      _paper_size = Gtk.PaperSize.new_custom(
-        "py-pad-custom", "Document Page", _paper_width_pt, _paper_height_pt, Gtk.Unit.POINTS
-      )
+    _is_landscape = _paper_width_pt > _paper_height_pt
+    _base_width_pt = _paper_height_pt if _is_landscape else _paper_width_pt
+    _base_height_pt = _paper_width_pt if _is_landscape else _paper_height_pt
+    _paper_size = self._resolve_paper_size(_base_width_pt, _base_height_pt)
     _page_setup.set_paper_size(_paper_size)
+    _page_setup.set_orientation(
+      Gtk.PageOrientation.LANDSCAPE if _is_landscape else Gtk.PageOrientation.PORTRAIT
+    )
     _page_setup.set_left_margin(0.0, Gtk.Unit.POINTS)
     _page_setup.set_right_margin(0.0, Gtk.Unit.POINTS)
     _page_setup.set_top_margin(0.0, Gtk.Unit.POINTS)
     _page_setup.set_bottom_margin(0.0, Gtk.Unit.POINTS)
     _operation.set_default_page_setup(_page_setup)
     _pages = []
+    _chosen_dimensions = [None]
 
     def _escape_markup(_text):
       #  Strip invalid XML control characters and escape XML entities for Pango markup.
@@ -2547,15 +2599,37 @@ class _document_window(Gtk.Window):
       return _result
 
     def _begin_print(_print_operation, _context):
-      #  Pre-measure every paragraph layout in 72-DPI points using model page margins.
+      #  Pre-measure every paragraph layout in 72-DPI points using physical page dimensions.
       del _pages[:]
+      _active_setup = _context.get_page_setup()
+      _physical_width_pt = float(_context.get_width())
+      _physical_height_pt = float(_context.get_height())
+      if _active_setup is not None:
+        _physical_width_pt += (
+          float(_active_setup.get_left_margin(Gtk.Unit.POINTS))
+          + float(_active_setup.get_right_margin(Gtk.Unit.POINTS))
+        )
+        _physical_height_pt += (
+          float(_active_setup.get_top_margin(Gtk.Unit.POINTS))
+          + float(_active_setup.get_bottom_margin(Gtk.Unit.POINTS))
+        )
+      _chosen_dimensions[0] = (_physical_width_pt, _physical_height_pt)
+      _new_width_twips = int(round(_physical_width_pt * 20.0))
+      _new_height_twips = int(round(_physical_height_pt * 20.0))
+      if _new_width_twips != self._model.paper_width or _new_height_twips != self._model.paper_height:
+        _sel_start, _sel_end = self._get_model_selection()
+        self._model.paper_width = _new_width_twips
+        self._model.paper_height = _new_height_twips
+        self._model.modified = True
+        self._sync_view_from_model(_sel_start, _sel_end)
+
       _cairo_context = _context.get_cairo_context()
       _margin_left_pt = float(self._model.margin_left) / 20.0
       _margin_right_pt = float(self._model.margin_right) / 20.0
       _margin_top_pt = float(self._model.margin_top) / 20.0
       _margin_bottom_pt = float(self._model.margin_bottom) / 20.0
-      _content_width = max(1.0, float(_context.get_width()) - _margin_left_pt - _margin_right_pt)
-      _content_height = max(1.0, float(_context.get_height()) - _margin_top_pt - _margin_bottom_pt)
+      _content_width = max(1.0, _physical_width_pt - _margin_left_pt - _margin_right_pt)
+      _content_height = max(1.0, _physical_height_pt - _margin_top_pt - _margin_bottom_pt)
       _current_page = []
       _cursor_vertical = _margin_top_pt
 
@@ -2622,10 +2696,12 @@ class _document_window(Gtk.Window):
       _navigation_box.pack_end(_close_button, False, False, 0)
       _vertical_box.pack_start(_navigation_box, False, False, 0)
 
+      _sheet_width_pt = _chosen_dimensions[0][0] if _chosen_dimensions[0] is not None else float(_context.get_width())
+      _sheet_height_pt = _chosen_dimensions[0][1] if _chosen_dimensions[0] is not None else float(_context.get_height())
       _drawing_area = Gtk.DrawingArea()
       _drawing_area.set_size_request(
-        max(200, int(round(float(_context.get_width()) * _preview_scale)) + 40),
-        max(200, int(round(float(_context.get_height()) * _preview_scale)) + 40)
+        max(200, int(round(_sheet_width_pt * _preview_scale)) + 40),
+        max(200, int(round(_sheet_height_pt * _preview_scale)) + 40)
       )
       _scrolled_window = Gtk.ScrolledWindow()
       _scrolled_window.add(_drawing_area)
@@ -2644,15 +2720,13 @@ class _document_window(Gtk.Window):
 
       def _on_draw_preview(_drawing_widget, _cairo_context):
         #  Paint the white sheet backdrop and render the scaled 72-DPI page onto the widget.
-        _sheet_width = float(_context.get_width())
-        _sheet_height = float(_context.get_height())
         _cairo_context.set_source_rgb(0.5, 0.5, 0.5)
         _cairo_context.paint()
         _cairo_context.save()
         _cairo_context.translate(20.0, 20.0)
         _cairo_context.scale(_preview_scale, _preview_scale)
         _cairo_context.set_source_rgb(1.0, 1.0, 1.0)
-        _cairo_context.rectangle(0.0, 0.0, _sheet_width, _sheet_height)
+        _cairo_context.rectangle(0.0, 0.0, _sheet_width_pt, _sheet_height_pt)
         _cairo_context.fill()
         _cairo_context.set_source_rgb(0.0, 0.0, 0.0)
         _context.set_cairo_context(_cairo_context, 72.0, 72.0)
@@ -2688,16 +2762,15 @@ class _document_window(Gtk.Window):
     _operation.connect("draw-page", _draw_page)
     _operation.connect("preview", _on_preview)
     _print_result = _operation.run(Gtk.PrintOperationAction.PRINT_DIALOG, self)
-    _chosen_setup = _operation.get_default_page_setup()
-    if _chosen_setup is not None and _print_result != Gtk.PrintOperationResult.CANCEL:
-      _new_width_twips = int(round(_chosen_setup.get_paper_width(Gtk.Unit.POINTS) * 20.0))
-      _new_height_twips = int(round(_chosen_setup.get_paper_height(Gtk.Unit.POINTS) * 20.0))
+    if _chosen_dimensions[0] is not None and _print_result != Gtk.PrintOperationResult.CANCEL:
+      _new_width_twips = int(round(_chosen_dimensions[0][0] * 20.0))
+      _new_height_twips = int(round(_chosen_dimensions[0][1] * 20.0))
       if _new_width_twips != self._model.paper_width or _new_height_twips != self._model.paper_height:
+        _sel_start, _sel_end = self._get_model_selection()
         self._model.paper_width = _new_width_twips
         self._model.paper_height = _new_height_twips
         self._model.modified = True
-        self._apply_page_geometry()
-        self._update_title()
+        self._sync_view_from_model(_sel_start, _sel_end)
     if _print_result == Gtk.PrintOperationResult.ERROR:
       _print_error = _operation.get_error()
       _error_message = _print_error.message if _print_error is not None else "Unknown print error."

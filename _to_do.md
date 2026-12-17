@@ -1,13 +1,10 @@
 
-I hope you are looking forward to a bit of a programming challenge and are ready to apply you mode advanced models to the problem
-
-## Introduction
-
-I want to continue the development of this project. I attach the source, a to do list, and my style guide.
+## Guardrails
 
 Before writing any code, please:
-- **Review the attached files and confirm you have loaded all coding conventions and workflow rules:** step-by-step delivery, one routine at a time labeled **New** or **Replacement**, base 6-space margin with 2-space nesting, `_leading_underscore` full descriptive variable names, single-entry/single-exit `_result`, structured loops without `break`/`continue`, explanatory prose comments, and Python 2.7/3 compatibility.
-- **Analyze edge cases, GTK3 signal/lifecycle interactions, and RTF/print implications carefully** before proposing changes.
+- **Review the attached files and confirm you have loaded all coding conventions and workflow rules:** step-by-step delivery, one routine at a time labelled **New** or **Replacement**, base 6-space margin with 2-space nesting, `_leading_underscore` full descriptive variable names, single-entry/single-exit `_result`, structured loops without `break`/`continue`, explanatory prose comments, and Python 2.7/3 compatibility.
+- **Analyse the existing source code for real edge cases, GTK3 signal/lifecycle interactions, and RTF/print implications** before proposing changes—report only issues verified in the attached source, citing the exact routine name and line number for each.
+- **Identify integration edge cases for the planned feature** across the existing architecture (document model cloning/undo-redo, `_tag_cache` and view rebuilds, toolbar/shortcut synchronization, copy/paste serialization, RTF round-trip parsing, and 72-DPI print layout).
 
 Shall we start with the next steps on the to do list (or let me know if you spot any edge cases in the current code first)?
 
@@ -20,6 +17,7 @@ Shall we start with the next steps on the to do list (or let me know if you spot
 - **Layout & Geometry Rules:** All measurements use **twips** (`96 DPI px = twips * 96 / 1440`, `72 DPI pt = twips / 20`, default tab = `720 twips`, list marker = `360 twips`, list text = `720 twips`). In `Gtk.TextView`, `tag.left_margin` replaces `textview.left_margin` (always include `_left_margin_px`) and line-1 `tabs` are relative to `left_margin + indent`. In `_on_print`, render list markers and body text as separate `Pango.Layout` entries (`indent = 0` on body) so tab stops stay positive. State exact px/pt equations before editing layout code.
 - **Style Guide** Ask for style guide document if not provided.
 - **Review the attached files and confirm you have loaded all coding conventions and workflow rules:** step-by-step delivery, one routine at a time labeled **New** or **Replacement**, base 6-space margin with 2-space nesting, `_leading_underscore` full descriptive variable names, single-entry/single-exit `_result`, structured loops without `break`/`continue`, explanatory prose comments, and Python 2.7/3 compatibility.
+
 
 ## Completed Work
 
@@ -46,6 +44,7 @@ Shall we start with the next steps on the to do list (or let me know if you spot
   - [X] Added `_make_menu_item` using `Gtk.ImageMenuItem` (`set_always_show_image(False)`) so menu icons sit flush in the left gutter and automatically honour desktop `gtk-menu-images` (`org.mate.interface menus-have-icons`).
   - [X] Added the missing `"format-justify-fill"` (`Justify`) radio button to `_create_format_toolbar` and expanded abbreviated variable names across the code base.
 
+
 ## Completed (through 0.6.0023)
 
 - **Paragraph Indentation Support:**
@@ -61,46 +60,59 @@ Shall we start with the next steps on the to do list (or let me know if you spot
   - [X] Fixed run-boundary lookup in `_document_model._style_at` so bold, italic, and underline toggle cleanly both on and off.
   - [X] Bound `Ctrl+B`, `Ctrl+I`, and `Ctrl+U` to the formatting toolbar toggle buttons.
 
+
 ## Completed (through 0.6.0026)
 
--  **Bug fixes**
+- **Bug fixes:**
   - [X] Escape `\`, `{`, and `}` when writing `_font_name` in `_serialize_rtf`, and update `\colortbl` parsing in `_deserialize_rtf` so RTF files with a non-default color entry at index `0` (no leading `;`) are parsed cleanly.
   - [X] List indent does not match first tab position — fixed across `_setup_tags`, `_sync_view_from_model`, `_deserialize_rtf`, `_serialize_rtf`, and `_on_print`.
   - [X] Expose `_on_paste_text` in `_create_menubar` and `self._accel_group` (for example, `Edit -> Paste Unformatted` on `Ctrl+Shift+V`), since the method is already implemented on `_py_pad` without a UI binding.
   - [X] Pass `_para.left_indent` and `_para.first_indent` when creating `_new_para` in `_document_model._insert_text` so pressing `Enter` preserves paragraph indentation on the new line.
 
--  **File Type:**
+- **File Type:**
   - [X] Filter on RTF files when loading treat all other file types as plain text when loading and saving.
 
--  **Indentation:**
+- **Indentation:**
   - [X] Add icons to the format toolbar on allow the user to increase or decrease the indentation of a paragraph.
+
+- **Bug Fix:**
+  - [X] Document workspace is resized correctly when page size is changed.
+  - [X] Update the document workspace immediately if the page size or layout are modified in print preview (not just when print preview is closed).
 
 
 ## To Do
 
+- **Rationalise formatting menu:**
+  - [ ] Combine bullet style and numbering into a single list entry.
+  - [ ] Add Page format item to set page size and layout
 
--  **Subscript and superscript:**
+- **Subscript and superscript:**
   - [ ] Add mutually exclusive `script` (`"none"`, `"sub"`, `"super"`) styling on `_text_run`.
   - [ ] Add Windows 7 WordPad-style toolbar buttons (`x₂` and `x²`) with `Ctrl+=` and `Ctrl+Shift+=` (`Ctrl++`) shortcuts, Pango baseline/size rendering, and `\sub` / `\super` / `\nosupersub` RTF round-trip support.
+
+- **Spellcheck (`GtkSpell`):**
+  - [ ] Wrap `gi.require_version("GtkSpell", "3.0")` in a `try/except` to attach live red-underline spellchecking to `self._textview` when `gir1.2-gtkspell3-3.0` is installed, while falling back cleanly when absent.
+
+- **Page Format**
+  - [ ] Add a page option to the format menu to allow page size and orientation to be set.
+
+- **Tabs Tabs tops and a Tab bar:**
+  - [ ] Tab stops
+  - [ ] Tab bar below formatting toolbar showing tap positions
+
+- **Images:**
+
+- **Nested Tables:**
+  - [ ] Parse, serialize, and display nested tables with and without borders
+  - [ ] Cell formatting (shading and borders).
 
 - **Pagination Alignment** *(before Page Breaks & Headers/Footers)*:
   - [ ] Set `cairo.HintMetrics.OFF` on `Gtk.TextView`'s `Pango.Context` so screen line heights and wrapping match 72-DPI print metrics without integer-pixel drift.
   - [ ] Extract a shared `Pango.Layout` pagination helper used by both editor page-break indicators and `_on_print` so page breaks match identically across screen, Print Preview, and hardcopy.
 
--  **Headers, footers, and explicit `\page` breaks:**
+- **Headers, footers, and explicit `\page` breaks:**
   - [ ] Parse, serialize, and paginate RTF headers, footers, and hard page breaks across editor view and print/preview output.
 
--  **Zero-Dependency Optional Spellcheck (`GtkSpell`):**
-  - [ ] Wrap `gi.require_version("GtkSpell", "3.0")` in a `try/except` to attach live red-underline spellchecking to `self._textview` when `gir1.2-gtkspell3-3.0` is installed, while falling back cleanly when absent.
-
--  **Tabs Tabs tops and a Tab bar:**
-  - [ ] Tab stops
-  - [ ] Tab bar below formatting toolbar showing tap positions
-
--  **Nested Tables:**
-  - [ ] Parse, serialize, and display nested tables with and without borders
-  - [ ] Cell formatting (shading and borders).
-
--  **Caja & File Manager Integration (`.desktop` + MIME):**
+- **Caja & File Manager Integration (`.desktop` + MIME):**
   - [ ] Drop a `py-pad.desktop` file into `~/.local/share/applications/` with `MimeType=application/rtf;text/rtf;` so Caja and Raspberry Pi OS's file manager associate `.rtf` files with `py-pad` for double-click opening.
 
