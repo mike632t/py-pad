@@ -54,6 +54,12 @@
 #                    - Added paste unformatted text to menu - MT
 #                    - Preserve  paragraph indentation when inserting a new
 #                      paragraph - MT
+#                    - Allow the user to select the file type when  opening
+#                      or saving a file so they can choose to select either
+#                      rich  text (*.rtf) or All Files (anything other than
+#                      a file containing RTF is treated as plain text) - MT
+#                    - Added two icons to the format toolbar to increase or
+#                      decrease the indentation of a paragraph - MT
 #
 #  To Do:            -
 #
@@ -567,11 +573,11 @@ class _document_model(object):
 #-- Main GTK3 Window & View Renderer (preserving original WordPad UI).
 #
 
-class _py_pad(Gtk.Window):
+class _document_window(Gtk.Window):
   #  Main application window hosting the menus, two toolbars, page view, and model sync.
 
   def __init__(self, _filename=None):
-    super(_py_pad, self).__init__(title=NAME)
+    super(_document_window, self).__init__(title=NAME)
     self.set_default_size(DEFAULT_WIDTH, DEFAULT_HEIGHT)
     self.set_position(Gtk.WindowPosition.CENTER)
 
@@ -681,6 +687,23 @@ class _py_pad(Gtk.Window):
     self._update_title()
     self._textview.grab_focus()  # Set focus to the text view.
 
+  def _add_file_filters(self, _dialog):
+    #  Attach Rich Text (*.rtf) and All Files (*) filters and select Rich Text by default.
+    _rtf_filter = Gtk.FileFilter()
+    _rtf_filter.set_name("Rich Text (*.rtf)")
+    _rtf_filter.add_pattern("*.rtf")
+    _rtf_filter.add_pattern("*.RTF")
+    _dialog.add_filter(_rtf_filter)
+
+    _all_filter = Gtk.FileFilter()
+    _all_filter.set_name("All Files (*)")
+    _all_filter.add_pattern("*")
+    _dialog.add_filter(_all_filter)
+
+    _dialog.set_filter(_rtf_filter)
+    _result = (_rtf_filter, _all_filter)
+    return _result
+
   def _apply_css(self):
     #  Apply WordPad-inspired desk backdrop and crisp white page shadow styling.
     _css = b"""
@@ -716,6 +739,7 @@ class _py_pad(Gtk.Window):
     self._textview.set_right_margin(_right_pixels)
     self._textview.set_top_margin(_top_pixels)
     self._textview.set_bottom_margin(_bottom_pixels)
+    self._textview.set_indent(0)
     _result = (_sheet_width, _sheet_height)
     return _result
 
@@ -1198,7 +1222,7 @@ class _py_pad(Gtk.Window):
     return _result
 
   def _create_format_toolbar(self):
-    #  Build the formatting toolbar (font, size, bullet | bold, italic, underscore, colour | left, centre, right, justify).
+    #  Build the formatting toolbar (font, size, bullet | bold, italic, underscore, colour | indent | left, centre, right, justify).
     _toolbar = Gtk.Toolbar()
     _toolbar.set_style(Gtk.ToolbarStyle.ICONS)
     # _toolbar.set_icon_size(Gtk.IconSize.LARGE_TOOLBAR)  # Commented out to use default size set in theme
@@ -1300,6 +1324,31 @@ class _py_pad(Gtk.Window):
     self._button_color.set_tooltip_text("Colour")
     self._button_color.connect("clicked", self._on_color_button_clicked)
     _toolbar.insert(self._button_color, -1)
+
+    _spacer_indent_before = Gtk.SeparatorToolItem()
+    _spacer_indent_before.set_draw(False)
+    _spacer_indent_before.set_size_request(5, -1)  # Force 5px gap.
+    _toolbar.insert(_spacer_indent_before, -1)
+
+    _toolbar.insert(Gtk.SeparatorToolItem(), -1)  # Visible vertical bar.
+
+    _spacer_indent_after = Gtk.SeparatorToolItem()
+    _spacer_indent_after.set_draw(False)
+    _spacer_indent_after.set_size_request(5, -1)  # Force 5px gap.
+    _toolbar.insert(_spacer_indent_after, -1)
+
+    #  Decrease and increase paragraph indentation buttons (720 twips / 0.5 inch step).
+    self._button_indent_less = Gtk.ToolButton()
+    self._button_indent_less.set_icon_name("format-indent-less")
+    self._button_indent_less.set_tooltip_text("Decrease Indent")
+    self._button_indent_less.connect("clicked", lambda _widget: self._step_paragraph_indent(-720))
+    _toolbar.insert(self._button_indent_less, -1)
+
+    self._button_indent_more = Gtk.ToolButton()
+    self._button_indent_more.set_icon_name("format-indent-more")
+    self._button_indent_more.set_tooltip_text("Increase Indent")
+    self._button_indent_more.connect("clicked", lambda _widget: self._step_paragraph_indent(720))
+    _toolbar.insert(self._button_indent_more, -1)
 
     _spacer_font = Gtk.SeparatorToolItem()
     _spacer_font.set_draw(False)
@@ -1546,10 +1595,11 @@ class _py_pad(Gtk.Window):
         if _align_tag is not None:
           self._buffer.apply_tag(_align_tag, _para_start_iter, _para_end_iter)
 
+        #  Apply explicit paragraph indent tags to every non-empty range so no paragraph inherits view-level fallback margins.
         _user_left_px = int(round(float(_para.left_indent) * (96.0 / 1440.0)))
         _user_first_px = int(round(float(_para.first_indent) * (96.0 / 1440.0)))
         _is_list = _para.list_style != "none"
-        if _is_list or _user_left_px != 0 or _user_first_px != 0:
+        if not _para_start_iter.equal(_para_end_iter):
           _total_left_px = _left_margin_px + (_half_tab_px if _is_list else 0) + _user_left_px
           _total_first_px = (-_half_tab_px + _user_first_px) if _is_list else _user_first_px
           _indent_key = ("indent", _total_left_px, _total_first_px, _is_list)
@@ -1571,6 +1621,25 @@ class _py_pad(Gtk.Window):
             self._tag_cache[_indent_key] = _indent_tag
           self._buffer.apply_tag(_indent_tag, _para_start_iter, _para_end_iter)
 
+      #  Mirror the final empty paragraph's geometry on Gtk.TextView because zero-length trailing lines cannot hold a tag.
+      _last_para = self._model.paragraphs[-1]
+      if _last_para._length() == 0 and _last_para.list_style == "none":
+        _last_left_px = _left_margin_px + int(round(float(_last_para.left_indent) * (96.0 / 1440.0)))
+        _last_first_px = int(round(float(_last_para.first_indent) * (96.0 / 1440.0)))
+        _just_map = {
+          "left": Gtk.Justification.LEFT,
+          "center": Gtk.Justification.CENTER,
+          "right": Gtk.Justification.RIGHT,
+          "justify": Gtk.Justification.FILL
+        }
+        self._textview.set_left_margin(_last_left_px)
+        self._textview.set_indent(_last_first_px)
+        self._textview.set_justification(_just_map.get(_last_para.align, Gtk.Justification.LEFT))
+      else:
+        self._textview.set_left_margin(_left_margin_px)
+        self._textview.set_indent(0)
+        self._textview.set_justification(Gtk.Justification.LEFT)
+
       if _cursor_pos is not None:
         _insert_iter = self._model_pos_to_iter(*_cursor_pos)
         if _sel_bound_pos is not None and _sel_bound_pos != _cursor_pos:
@@ -1589,6 +1658,124 @@ class _py_pad(Gtk.Window):
       GLib.idle_add(_restore_scroll, priority=GLib.PRIORITY_LOW)
     self._update_title()
     self._sync_toolbar_to_cursor()
+    _result = None
+    return _result
+
+  def _sync_toolbar_to_cursor(self):
+    #  Synchronize toolbar controls and undo/redo menu and button sensitivity with the caret.
+    _can_undo = self._model._can_undo()
+    _can_redo = self._model._can_redo()
+    if getattr(self, "_menu_undo", None) is not None:
+      self._menu_undo.set_sensitive(_can_undo)
+    if getattr(self, "_menu_redo", None) is not None:
+      self._menu_redo.set_sensitive(_can_redo)
+    if getattr(self, "_button_undo", None) is not None:
+      self._button_undo.set_sensitive(_can_undo)
+    if getattr(self, "_button_redo", None) is not None:
+      self._button_redo.set_sensitive(_can_redo)
+
+    _cursor_pos, _sel_end = self._get_model_selection()
+    _first_para = min(_cursor_pos[0], _sel_end[0])
+    _last_para = max(_cursor_pos[0], _sel_end[0])
+    _can_indent_less = False
+    _can_indent_more = False
+    _scan_para = _first_para
+    while _scan_para <= _last_para:
+      _scan_item = self._model.paragraphs[_scan_para]
+      _min_left = -360 if _scan_item.list_style != "none" else 0
+      if _scan_item.left_indent > _min_left:
+        _can_indent_less = True
+      if _scan_item.left_indent < 7200:
+        _can_indent_more = True
+      _scan_para += 1
+    if getattr(self, "_button_indent_less", None) is not None:
+      self._button_indent_less.set_sensitive(_can_indent_less)
+    if getattr(self, "_button_indent_more", None) is not None:
+      self._button_indent_more.set_sensitive(_can_indent_more)
+
+    _active_style = (
+      self._pending_style
+      if self._pending_style is not None
+      else self._model._style_at(*_cursor_pos)
+    )
+    _para = self._model.paragraphs[_cursor_pos[0]]
+
+    self._updating_toolbar = True
+    try:
+      self._button_bold.set_active(_active_style.bold)
+      self._button_italic.set_active(_active_style.italic)
+      self._button_underline.set_active(_active_style.underline)
+
+      _font_model = self._font_combo.get_model()
+      _font_count = len(_font_model) if _font_model is not None else 0
+      _font_index = 0
+      _font_matched = False
+      while _font_index < _font_count and not _font_matched:
+        _row_font = _font_model[_font_index][0]
+        if _row_font.lower() == _active_style.font.lower():
+          self._font_combo.set_active(_font_index)
+          _font_matched = True
+        _font_index += 1
+
+      _size_label = format(int(round(_active_style.size)), "d")
+      _size_model = self._size_combo.get_model()
+      _size_count = len(_size_model) if _size_model is not None else 0
+      _size_index = 0
+      _size_matched = False
+      while _size_index < _size_count and not _size_matched:
+        if _size_model[_size_index][0] == _size_label:
+          self._size_combo.set_active(_size_index)
+          _size_matched = True
+        _size_index += 1
+
+      if _para.align in self._align_buttons:
+        self._align_buttons[_para.align].set_active(True)
+
+      _list_model = self._list_combo.get_model()
+      _list_count = len(_list_model) if _list_model is not None else 0
+      _list_index = 0
+      _list_matched = False
+      while _list_index < _list_count and not _list_matched:
+        if _list_model[_list_index][0] == _para.list_style:
+          self._list_combo.set_active(_list_index)
+          _list_matched = True
+        _list_index += 1
+    finally:
+      self._updating_toolbar = False
+    _result = None
+    return _result
+
+  def _toggle_list(self, _list_style):
+    #  Toggle a list style on or off across the currently selected paragraphs.
+    _start_pos, _end_pos = self._get_model_selection()
+    self._model._push_undo(_start_pos)
+    _cur = self._model.paragraphs[_start_pos[0]].list_style
+    _next = "none" if _cur == _list_style else _list_style
+    self._model._apply_paragraph_style(_start_pos[0], _end_pos[0], _list_style=_next, _list_start=1)
+    self._sync_view_from_model(_start_pos, _end_pos)
+
+  def _active_style(self):
+    #  Return the pending typing style or the character style under the active caret.
+    if self._pending_style is not None:
+      _result = self._pending_style._clone(u"")
+    else:
+      _start_pos, _ = self._get_model_selection()
+      _result = self._model._style_at(*_start_pos)
+    return _result
+
+  def _toggle_char_attr(self, _attr, _value):
+    #  Apply bold/italic/underline to the active selection or store it for upcoming typing.
+    if self._updating_toolbar:
+      return
+    _start_pos, _end_pos = self._get_model_selection()
+    if _start_pos != _end_pos:
+      self._model._push_undo(_start_pos)
+      self._model._apply_run_style(*(_start_pos + _end_pos), **{_attr: _value})
+      self._sync_view_from_model(_start_pos, _end_pos)
+    else:
+      _style = self._active_style()
+      setattr(_style, _attr, _value)
+      self._pending_style = _style
 
   def _schedule_view_sync(self, _cursor_pos, _sel_bound_pos=None):
     #  Defer buffer rebuild until after GTK finishes unwinding active TextBuffer signals.
@@ -1597,6 +1784,98 @@ class _py_pad(Gtk.Window):
       _done = False
       return _done
     GLib.idle_add(_do_sync, priority=GLib.PRIORITY_HIGH_IDLE)
+
+  def _next_indent_stop(self, _para, _direction):
+    #  Compute the next (+1) or previous (-1) tab-stop target in twips for _para.left_indent.
+    _min_left = -360 if _para.list_style != "none" else 0
+    _max_left = 7200
+    _current_left = _para.left_indent
+    _step_twips = 720
+
+    #  Build sorted candidate stops from custom tab_stops (if any) plus the 720-twip default grid.
+    _candidates = set([_min_left, 0])
+    _grid_stop = 0
+    while _grid_stop <= _max_left:
+      if _grid_stop >= _min_left:
+        _candidates.add(_grid_stop)
+      _grid_stop += _step_twips
+
+    _raw_stops = getattr(_para, "tab_stops", None) or []
+    for _stop_entry in _raw_stops:
+      _stop_pos = _stop_entry[0] if isinstance(_stop_entry, (tuple, list)) else int(_stop_entry)
+      if _min_left <= _stop_pos <= _max_left:
+        _candidates.add(_stop_pos)
+
+    _sorted_stops = sorted(_candidates)
+    _target_left = _current_left
+    if _direction > 0:
+      for _stop_pos in _sorted_stops:
+        if _stop_pos > _current_left and _target_left == _current_left:
+          _target_left = _stop_pos
+    elif _direction < 0:
+      for _stop_pos in reversed(_sorted_stops):
+        if _stop_pos < _current_left and _target_left == _current_left:
+          _target_left = _stop_pos
+
+    _result = max(_min_left, min(_max_left, _target_left))
+    return _result
+
+  def _step_paragraph_indent(self, _delta_twips):
+    #  Snap left indentation to the next or previous tab stop across selected paragraphs.
+    #  Uses _next_indent_stop so custom _para.tab_stops are honoured automatically once implemented,
+    #  falling back to the 720-twip (0.5 in) default tab grid when no custom stops are set.
+    _start_pos, _end_pos = self._get_model_selection()
+    _first_para = min(_start_pos[0], _end_pos[0])
+    _last_para = max(_start_pos[0], _end_pos[0])
+    _direction = 1 if int(_delta_twips) > 0 else -1
+    _changed = False
+    _para_index = _first_para
+    while _para_index <= _last_para:
+      _para = self._model.paragraphs[_para_index]
+      _target_left = self._next_indent_stop(_para, _direction)
+      if _target_left != _para.left_indent:
+        if not _changed:
+          self._model._push_undo(_start_pos)
+          _changed = True
+        _para.left_indent = _target_left
+      _para_index += 1
+    if _changed:
+      self._model.modified = True
+      self._sync_view_from_model(_start_pos, _end_pos)
+    _result = _changed
+    return _result
+
+  def _ensure_cursor_visible(self):
+    #  Adjust self._scrolled's vertical adjustment so the active caret stays visible inside the viewport.
+    _vertical_adjust = self._scrolled.get_vadjustment()
+    if _vertical_adjust is not None:
+      _insert_iter = self._buffer.get_iter_at_mark(self._buffer.get_insert())
+      _rect = self._textview.get_iter_location(_insert_iter)
+      #  Convert buffer y-coordinate to scrolled viewport coordinate (20px _page_box + TOP_MARGIN).
+      _offset_y = 20 + TOP_MARGIN
+      _caret_top = _rect.y + _offset_y
+      _caret_bottom = _rect.y + _rect.height + _offset_y
+      _view_top = _vertical_adjust.get_value()
+      _view_height = _vertical_adjust.get_page_size()
+      _pad = _rect.height * 2
+      if _caret_top < (_view_top + _pad):
+        _vertical_adjust.set_value(max(0.0, _caret_top - _pad))
+      elif _caret_bottom > (_view_top + _view_height - _pad):
+        _vertical_adjust.set_value(
+          min(_vertical_adjust.get_upper() - _view_height, _caret_bottom - _view_height + _pad)
+        )
+    _result = False
+    return _result
+
+  def _on_about_dialog(self, _widget):
+    #  Display the About dialog with program version and license details.
+    _dialog = Gtk.AboutDialog(transient_for=self, modal=True)
+    _dialog.set_program_name(NAME)
+    _dialog.set_version(VERSION)
+    _dialog.set_comments("Preserving the memory of WordPad.")
+    _dialog.set_license_type(Gtk.License.GPL_3_0)
+    _dialog.run()
+    _dialog.destroy()
 
   def _on_buffer_insert_text(self, _buffer, _location, _text, _len):
     #  Intercept user text insertion, coalesce word typing, and schedule view re-render.
@@ -1658,29 +1937,6 @@ class _py_pad(Gtk.Window):
       self._pending_style = None
       self._schedule_view_sync(_new_pos, _new_pos)
 
-  def _active_style(self):
-    #  Return the pending typing style or the character style under the active caret.
-    if self._pending_style is not None:
-      _result = self._pending_style._clone(u"")
-    else:
-      _start_pos, _ = self._get_model_selection()
-      _result = self._model._style_at(*_start_pos)
-    return _result
-
-  def _toggle_char_attr(self, _attr, _value):
-    #  Apply bold/italic/underline to the active selection or store it for upcoming typing.
-    if self._updating_toolbar:
-      return
-    _start_pos, _end_pos = self._get_model_selection()
-    if _start_pos != _end_pos:
-      self._model._push_undo(_start_pos)
-      self._model._apply_run_style(*(_start_pos + _end_pos), **{_attr: _value})
-      self._sync_view_from_model(_start_pos, _end_pos)
-    else:
-      _style = self._active_style()
-      setattr(_style, _attr, _value)
-      self._pending_style = _style
-
   def _on_font_combo_changed(self, _widget):
     #  Apply the selected font family to the selection or upcoming typing style.
     if self._updating_toolbar:
@@ -1721,15 +1977,6 @@ class _py_pad(Gtk.Window):
     _start_pos, _end_pos = self._get_model_selection()
     self._model._push_undo(_start_pos)
     self._model._apply_paragraph_style(_start_pos[0], _end_pos[0], _align=_align)
-    self._sync_view_from_model(_start_pos, _end_pos)
-
-  def _toggle_list(self, _list_style):
-    #  Toggle a list style on or off across the currently selected paragraphs.
-    _start_pos, _end_pos = self._get_model_selection()
-    self._model._push_undo(_start_pos)
-    _cur = self._model.paragraphs[_start_pos[0]].list_style
-    _next = "none" if _cur == _list_style else _list_style
-    self._model._apply_paragraph_style(_start_pos[0], _end_pos[0], _list_style=_next, _list_start=1)
     self._sync_view_from_model(_start_pos, _end_pos)
 
   def _on_list_combo_changed(self, _widget):
@@ -1807,28 +2054,6 @@ class _py_pad(Gtk.Window):
     _result = _handled
     return _result
 
-  def _ensure_cursor_visible(self):
-    #  Adjust self._scrolled's vertical adjustment so the active caret stays visible inside the viewport.
-    _vertical_adjust = self._scrolled.get_vadjustment()
-    if _vertical_adjust is not None:
-      _insert_iter = self._buffer.get_iter_at_mark(self._buffer.get_insert())
-      _rect = self._textview.get_iter_location(_insert_iter)
-      #  Convert buffer y-coordinate to scrolled viewport coordinate (20px _page_box + TOP_MARGIN).
-      _offset_y = 20 + TOP_MARGIN
-      _caret_top = _rect.y + _offset_y
-      _caret_bottom = _rect.y + _rect.height + _offset_y
-      _view_top = _vertical_adjust.get_value()
-      _view_height = _vertical_adjust.get_page_size()
-      _pad = _rect.height * 2
-      if _caret_top < (_view_top + _pad):
-        _vertical_adjust.set_value(max(0.0, _caret_top - _pad))
-      elif _caret_bottom > (_view_top + _view_height - _pad):
-        _vertical_adjust.set_value(
-          min(_vertical_adjust.get_upper() - _view_height, _caret_bottom - _view_height + _pad)
-        )
-    _result = False
-    return _result
-
   def _on_buffer_mark_set(self, _buffer, _location, _mark):
     #  Keep cursor out of protected list markers, break undo coalescing, and sync toolbar.
     if not self._syncing_view and _mark.get_name() == "insert":
@@ -1848,70 +2073,6 @@ class _py_pad(Gtk.Window):
       self._model._last_undo_key = None
       self._pending_style = None
       self._sync_toolbar_to_cursor()
-
-  def _sync_toolbar_to_cursor(self):
-    #  Synchronize toolbar controls and undo/redo menu and button sensitivity with the caret.
-    _can_undo = self._model._can_undo()
-    _can_redo = self._model._can_redo()
-    if getattr(self, "_menu_undo", None) is not None:
-      self._menu_undo.set_sensitive(_can_undo)
-    if getattr(self, "_menu_redo", None) is not None:
-      self._menu_redo.set_sensitive(_can_redo)
-    if getattr(self, "_button_undo", None) is not None:
-      self._button_undo.set_sensitive(_can_undo)
-    if getattr(self, "_button_redo", None) is not None:
-      self._button_redo.set_sensitive(_can_redo)
-
-    _cursor_pos, _ = self._get_model_selection()
-    _active_style = (
-      self._pending_style
-      if self._pending_style is not None
-      else self._model._style_at(*_cursor_pos)
-    )
-    _para = self._model.paragraphs[_cursor_pos[0]]
-
-    self._updating_toolbar = True
-    try:
-      self._button_bold.set_active(_active_style.bold)
-      self._button_italic.set_active(_active_style.italic)
-      self._button_underline.set_active(_active_style.underline)
-
-      _font_model = self._font_combo.get_model()
-      _font_count = len(_font_model) if _font_model is not None else 0
-      _font_index = 0
-      _font_matched = False
-      while _font_index < _font_count and not _font_matched:
-        _row_font = _font_model[_font_index][0]
-        if _row_font.lower() == _active_style.font.lower():
-          self._font_combo.set_active(_font_index)
-          _font_matched = True
-        _font_index += 1
-
-      _size_label = format(int(round(_active_style.size)), "d")
-      _size_model = self._size_combo.get_model()
-      _size_count = len(_size_model) if _size_model is not None else 0
-      _size_index = 0
-      _size_matched = False
-      while _size_index < _size_count and not _size_matched:
-        if _size_model[_size_index][0] == _size_label:
-          self._size_combo.set_active(_size_index)
-          _size_matched = True
-        _size_index += 1
-
-      if _para.align in self._align_buttons:
-        self._align_buttons[_para.align].set_active(True)
-
-      _list_model = self._list_combo.get_model()
-      _list_count = len(_list_model) if _list_model is not None else 0
-      _list_index = 0
-      _list_matched = False
-      while _list_index < _list_count and not _list_matched:
-        if _list_model[_list_index][0] == _para.list_style:
-          self._list_combo.set_active(_list_index)
-          _list_matched = True
-        _list_index += 1
-    finally:
-      self._updating_toolbar = False
 
   def _on_undo(self, _widget=None):
     #  Revert the document to the previous undo snapshot and re-render the view.
@@ -2265,16 +2426,6 @@ class _py_pad(Gtk.Window):
     _result = None
     return _result
 
-  def _on_about_dialog(self, _widget):
-    #  Display the About dialog with program version and license details.
-    _dialog = Gtk.AboutDialog(transient_for=self, modal=True)
-    _dialog.set_program_name(NAME)
-    _dialog.set_version(VERSION)
-    _dialog.set_comments("Preserving the memory of WordPad.")
-    _dialog.set_license_type(Gtk.License.GPL_3_0)
-    _dialog.run()
-    _dialog.destroy()
-
   def _on_print(self, _widget):
     #  Paginate and print the styled document model with editable embedded page setup.
     _operation = Gtk.PrintOperation()
@@ -2600,19 +2751,20 @@ class _py_pad(Gtk.Window):
       self._sync_view_from_model((0, 0), (0, 0))
       self._textview.grab_focus()  # Set focus to the text view.
 
-
   def _on_open(self, _widget):
     #  Reset workspace (matching original v0.2 behavior) and open a chosen RTF or text file.
-    if not self._confirm_discard():
-      return
-    self._model._clear()
-    self._current_file = None
-    self._sync_view_from_model((0, 0), (0, 0))
-    _dialog = Gtk.FileChooserDialog(title="Open", parent=self, action=Gtk.FileChooserAction.OPEN)
-    _dialog.add_buttons(Gtk.STOCK_CANCEL, Gtk.ResponseType.CANCEL, Gtk.STOCK_OPEN, Gtk.ResponseType.OK)
-    if _dialog.run() == Gtk.ResponseType.OK:
-      self._load_file(_dialog.get_filename())
-    _dialog.destroy()
+    if self._confirm_discard():
+      self._model._clear()
+      self._current_file = None
+      self._sync_view_from_model((0, 0), (0, 0))
+      _dialog = Gtk.FileChooserDialog(title="Open", parent=self, action=Gtk.FileChooserAction.OPEN)
+      _dialog.add_buttons(Gtk.STOCK_CANCEL, Gtk.ResponseType.CANCEL, Gtk.STOCK_OPEN, Gtk.ResponseType.OK)
+      self._add_file_filters(_dialog)
+      if _dialog.run() == Gtk.ResponseType.OK:
+        self._load_file(_dialog.get_filename())
+      _dialog.destroy()
+    _result = None
+    return _result
 
   def _on_save(self, _widget):
     #  Save directly to _current_file if known, otherwise fall back to Save As.
@@ -2622,16 +2774,32 @@ class _py_pad(Gtk.Window):
       self._on_save_as(_widget)
 
   def _on_save_as(self, _widget):
-    #  Prompt for an output filename (defaulting to .rtf when no extension is given).
+    #  Prompt for a destination path, selecting Rich Text for new/.rtf files or All Files otherwise.
+    _saved = False  #  Track whether the document was written to disk.
     _dialog = Gtk.FileChooserDialog(title="Save As", parent=self, action=Gtk.FileChooserAction.SAVE)
     _dialog.add_buttons(Gtk.STOCK_CANCEL, Gtk.ResponseType.CANCEL, Gtk.STOCK_SAVE, Gtk.ResponseType.OK)
-    _dialog.set_do_overwrite_confirmation(True)
+    _dialog.set_do_overwrite_confirmation(True)  #  Prompt before overwriting an existing file.
+    _rtf_filter, _all_filter = self._add_file_filters(_dialog)
+    _is_rtf_target = (
+      self._current_file is None or self._current_file.lower().endswith(".rtf")
+    )  #  Treat untitled documents and existing .rtf files as Rich Text targets.
+    if _is_rtf_target:
+      _dialog.set_filter(_rtf_filter)  #  Select Rich Text (*.rtf) in the file type dropdown.
+    else:
+      _dialog.set_filter(_all_filter)  #  Select All Files (*) when saving an opened non-RTF file.
+    if self._current_file:
+      _dialog.set_filename(self._current_file)  #  Pre-select the current path and folder.
+    else:
+      _dialog.set_current_name("document.rtf")  #  Default filename for a new untitled document.
     if _dialog.run() == Gtk.ResponseType.OK:
-      _path = _dialog.get_filename()
-      if _path and "." not in os.path.basename(_path):
-        _path += ".rtf"
-      self._save_to_path(_path)
+      _chosen_path = _dialog.get_filename()
+      if _chosen_path and _dialog.get_filter() == _rtf_filter and "." not in os.path.basename(_chosen_path):
+        _chosen_path = _chosen_path + ".rtf"  #  Append .rtf when Rich Text is active and no extension was typed.
+      if _chosen_path:
+        _saved = self._save_to_path(_chosen_path)
     _dialog.destroy()
+    _result = _saved
+    return _result
 
   def _on_window_delete(self, _widget, _event):
     #  Intercept window close button and abort quit if user cancels unsaved-changes prompt.
@@ -3055,7 +3223,7 @@ def _main():
       _target = _arg
     else:
       _error("extra operand '" + _arg + "'")
-  _win = _py_pad(_target)
+  _win = _document_window(_target)
   _win.show_all()
   _win._textview.grab_focus()
   Gtk.main()
