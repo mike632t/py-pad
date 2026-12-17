@@ -69,18 +69,19 @@ Shall we start with the next steps on the to do list (or let me know if you spot
   - [X] Expose `_on_paste_text` in `_create_menubar` and `self._accel_group` (for example, `Edit -> Paste Unformatted` on `Ctrl+Shift+V`), since the method is already implemented on `_py_pad` without a UI binding.
   - [X] Pass `_para.left_indent` and `_para.first_indent` when creating `_new_para` in `_document_model._insert_text` so pressing `Enter` preserves paragraph indentation on the new line.
 
+-  **File Type:**
+  - [X] Filter on RTF files when loading treat all other file types as plain text when loading and saving.
+
+-  **Indentation:**
+  - [X] Add icons to the format toolbar on allow the user to increase or decrease the indentation of a paragraph.
+
+
 ## To Do
 
--  **Tabs Tabs tops and a Tab bar:**
-  - [ ] Tab stops
-  - [ ] Tab bar below formatting toolbar showing tap positions
 
--  **Optional subscript and superscript support:**
+-  **Subscript and superscript:**
   - [ ] Add mutually exclusive `script` (`"none"`, `"sub"`, `"super"`) styling on `_text_run`.
   - [ ] Add Windows 7 WordPad-style toolbar buttons (`x₂` and `x²`) with `Ctrl+=` and `Ctrl+Shift+=` (`Ctrl++`) shortcuts, Pango baseline/size rendering, and `\sub` / `\super` / `\nosupersub` RTF round-trip support.
-
--  **Zero-Dependency Optional Spellcheck (`GtkSpell`):**
-  - [ ] Wrap `gi.require_version("GtkSpell", "3.0")` in a `try/except` to attach live red-underline spellchecking to `self._textview` when `gir1.2-gtkspell3-3.0` is installed, while falling back cleanly when absent.
 
 - **Pagination Alignment** *(before Page Breaks & Headers/Footers)*:
   - [ ] Set `cairo.HintMetrics.OFF` on `Gtk.TextView`'s `Pango.Context` so screen line heights and wrapping match 72-DPI print metrics without integer-pixel drift.
@@ -88,6 +89,13 @@ Shall we start with the next steps on the to do list (or let me know if you spot
 
 -  **Headers, footers, and explicit `\page` breaks:**
   - [ ] Parse, serialize, and paginate RTF headers, footers, and hard page breaks across editor view and print/preview output.
+
+-  **Zero-Dependency Optional Spellcheck (`GtkSpell`):**
+  - [ ] Wrap `gi.require_version("GtkSpell", "3.0")` in a `try/except` to attach live red-underline spellchecking to `self._textview` when `gir1.2-gtkspell3-3.0` is installed, while falling back cleanly when absent.
+
+-  **Tabs Tabs tops and a Tab bar:**
+  - [ ] Tab stops
+  - [ ] Tab bar below formatting toolbar showing tap positions
 
 -  **Nested Tables:**
   - [ ] Parse, serialize, and display nested tables with and without borders
