@@ -4,67 +4,153 @@
 
 ## py-pad - Preserving the memory of WordPad in python.
 
-A  very lightweight and editor with the ability to read from plain text and
-RTF  files  that is currently supports font, size,  colour,  bold,  italic,
-underline and paragraph alignment.
+A lightweight rich-text document editor written in Python using GTK3.
 
-Written for python 2 or python 3 using GTK3.
+Created as an exercise in using a large language model to generate the code
+with minimal intervention (mostly just tidying up the comments and creating
+this README!).
 
-### Features
-
-* Classic menu bar (`File`, `Edit`, `Format`, `Help`) and toolbar.
-* Can read and write Rich Text Format (`.rtf`) files.
-* Defaults to plain text for other file types.
 
 ### Requirements
 
 * Python 2.7 or Python 3.x
-* GTK 3 (`python-gi` / `PyGObject`)
+* GTK 3
 
-### Usage
 
-```text
-Usage: py-pad.py [OPTION]... [FILE]
-A very simple document editor using GTK3.
+### Features
 
-  -h, --help     display this help and exit
-  -v, --version  output version information and exit
-```
+* Classic menu bar (`File`, `Edit`, `Search`, `View`, `Format`, `Help`) and toolbars.
+* Text can be formatted using different fonts, sizes, styles, and colours.
+* Numbered and unnumbered lists, paragraph alignment, and indentation.
+* Undo/Redo and bidirectional Find & Replace.
+* Print and Print preview.
+* Reads and writes Rich Text Format (`.rtf`) files.
+* Defaults to UTF-8 plain text for other file types.
+* Compatible with both Python 2.7 and Python 3.x.
+
+The interface consists of an application window with a menu bar, toolbars,
+and the document workspace.
+
+Each toolbar can be enabled and disabled using the `View` menu.
+
+#### Character & Paragraph Formatting
+
+Text  can be formatted using any system font, font size, colour, and may be
+bold, italic, underlined, superscript or subscript.
+
+Paragraphs  can be formatted using left, centre, right, alignment or  fully
+justified, and can be numbered with configurable starting numbers and Roman
+or alphabetic styles using the format tool bar or the menu.
+
+`Format -> Font...`, `Format -> List...`, `Format -> Paragraph...`, `Format -> Page...`
+
+#### Editing & Search
+
+Editing actions are grouped into word-level Undo and Redo steps. Cut, Copy,
+and  Paste preserve the formatting by default with an option to allow plain
+text to be pasted without any formatting.
+
+Find and replace support forward and backward searches.
+
+#### File Handling & Printing
+
+Documents saved with an `.rtf` extension are serialized as Rich Text Format
+with character, paragraph, and list styling preserved.  Any other files are
+treated as plain text.
+
+A  print and print preview capability is provided that allows the page size
+and orientation to be modified.
+
+
+### User Interface
+
+#### Menus
+
+* **File** - `New` (`Ctrl+N`), `Open...` (`Ctrl+O`), `Save` (`Ctrl+S`), `Save As...` (`Ctrl+Shift+S`), `Print Preview...`, `Print...` (`Ctrl+P`), and `Quit` (`Ctrl+Q`).
+* **Edit** - `Undo` (`Ctrl+Z`), `Redo` (`Ctrl+Y`), `Cut` (`Ctrl+X`), `Copy` (`Ctrl+C`), `Paste` (`Ctrl+V`), `Paste Unformatted` (`Ctrl+Shift+V`), and `Select All` (`Ctrl+A`).
+* **Search** - `Find...` (`Ctrl+F`), `Find Next` (`Ctrl+G`), `Find Previous` (`Ctrl+Shift+G`), and `Replace...` (`Ctrl+H`).
+* **View** - `Toolbar` and `Format Bar` visibility toggles.
+* **Format** - `Font...`, `List...`, `Paragraph...`, and `Page...` configuration dialogs.
+* **Help** - `About` dialog displaying version and author details.
+
+#### Standard Toolbar
+
+Provides shortcuts to access file, printing, search, and editing functions.
+
+* **File** - `New`, `Open`, `Save`, `Print`
+* **Search** - `Find`
+* **Editing** - `Cut`, `Copy`, `Paste`, `Undo`, `Redo`
+
+#### Formatting toolbar
+
+Provides  shortcuts  that allow the user to modify the  font, list  format,
+attributes, indentation and alignment.
+
+* **Font** - `Font Family`,`Font Size` - Drop-down selectors for installed font families and point sizes (`8` to `72` pt).
+* **List** - Drop down selection for numbered and unnumbered list formats.
+* **Attributes** - `Bold`, `Italic`, `Underline`, `Text Colour` - Control text appearance.
+* **Indentation** - `Increase indent`, `Decrease Indent` - Modify paragraph indentation.
+* **Alignment** - `Left`, `Centre`, `Right`, `Justify` - Change the text justification.
+
+
+#### Keyboard shortcuts
+
+* New (`Ctrl+N`), Open (`Ctrl+O`), Save (`Ctrl+S`), Print (`Ctrl+P`)
+* Bold (`Ctrl+B`), Italic (`Ctrl+I`), Underline (`Ctrl+U`), Subscript (`Ctrl+=`), Superscript (`Ctrl+Shift+=`)
+* Cut (`Ctrl+X`), Copy (`Ctrl+C`), Paste (`Ctrl+V`), Paste Unformatted (`Ctrl+Shift+V`)
+* Undo (`Ctrl+Z`), Redo (`Ctrl+Y`)
+* Find (`Ctrl+F`), Replace (`Ctrl+H`)
 
 
 ### Installation
 
-Copy `py-pad.py` to `/usr/local/bin/`, and make it executable.
+Install dependencies for Python 3.
+```
+$ sudo apt-get update
+$ sudo apt-get install python3-gi-cairo
+$ sudo apt-get install python-is-python3 gir1.2-gtk-3.0
+```
+
+Install dependencies for Python 2.
+```
+$ sudo apt-get update
+$ sudo apt-get install python-gi-cairo
+$ sudo apt-get install gir1.2-gtk-3.0
+```
+Note - Debian 11 and later releases no longer include Python 2.x.
+
+Copy `py-pad.py` to `/usr/local/bin/`, and make it executable:
 
 ```bash
 sudo cp py-pad.py /usr/local/bin/
 sudo chmod +x /usr/local/bin/py-pad.py
 ```
 
-### Desktop Integration & Document Registration
 
-Creating a `.desktop` file integrates `py-pad` into the desktop environment
-as a recognised application rather than just a command-line script.
+### Desktop Integration
 
-- **Adds `py-pad` to the Applications Menu:** So it appears automatically under **Applications -> Office** with its name, tooltip, and icon.
-- **Populates "Open With" in File Managers:** Tells the file manager that `py-pad` supports `.rtf` files.
-- **Enables Double-Click File Opening (`%f`):** Allows `xdg-mime` to bind `.rtf` files to `py-pad` and pass clicked file paths straight to the script.
-- **Allows Panel Launchers & Desktop Shortcuts:** Lets you pin `py-pad` to your panel or drag it onto your desktop.
+Creating a `.desktop` file allows you to integrate the application into the
+desktop  environment as a recognised application rather than just a command
+line script.
 
-#### System-Wide Registration
+- **Adds it to the Applications Menu:** Appears automatically under **Applications -> Office** with its name, tool tip, and icon.
+- **Populates "Open With" in File Managers:** Registers the handler for `.rtf` files in Caja, PCManFM, Thunar, and Nautilus.
+- **Allows Panel Launchers & Desktop Shortcuts:** Lets you pin the icon to your panel or desktop.
 
-Create the desktop file.
+#### Document Registration (System Wide)
+
+To  register the application for all users, you need to create the  desktop
+file in the `/usr/local/share/applications/` folder.
 
 ```bash
 sudo nano /usr/local/share/applications/py-pad.desktop
 ```
-
 ```ini
 [Desktop Entry]
 Type=Application
 Name=py-pad
 GenericName=Rich Text Editor
-Comment=Preserving the memory of WordPad
+Comment=A lightweight Word Processor
 Exec=/usr/local/bin/py-pad.py %f
 Icon=accessories-text-editor
 Terminal=false
@@ -72,30 +158,32 @@ Categories=Office;WordProcessor;GTK;
 MimeType=application/rtf;text/rtf;text/richtext;
 StartupNotify=true
 ```
-
-Refresh system MIME associations and set `py-pad` as your default handler for `.rtf` files:
+Refresh the system MIME associations and configure the default  handler for
+`.rtf` files.
 
 ```bash
 sudo update-desktop-database /usr/local/share/applications
 xdg-mime default py-pad.desktop application/rtf text/rtf
 ```
 
-#### Local User Registration
+#### Document Registration (Local User)
 
-Create your local applications directory:
+Create the local applications directory
 
 ```bash
 mkdir -p ~/.local/share/applications
 ```
+Create a `desktop` file in the local application directory.
 
-Create `~/.local/share/applications/py-pad.desktop`:
-
+```bash
+nano ~/.local/share/applications/py-pad.desktop
+```
 ```ini
 [Desktop Entry]
 Type=Application
 Name=py-pad
 GenericName=Rich Text Editor
-Comment=Preserving the memory of WordPad
+Comment=A lightweight Word Processor
 Exec=/usr/local/bin/py-pad.py %f
 Icon=accessories-text-editor
 Terminal=false
@@ -103,10 +191,11 @@ Categories=Office;WordProcessor;GTK;
 MimeType=application/rtf;text/rtf;text/richtext;
 StartupNotify=true
 ```
-
-Refresh MIME associations and set `py-pad` as the default handler for `.rtf` files:
+Refresh your local MIME associations and configure the default  handler for
+`.rtf` files.
 
 ```bash
 update-desktop-database ~/.local/share/applications
 xdg-mime default py-pad.desktop application/rtf text/rtf
 ```
+

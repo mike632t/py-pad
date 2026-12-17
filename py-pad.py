@@ -66,6 +66,9 @@
 #                      box for numbered lists and bullet points - MT
 #                    - Fixed double-deletion bug when typing over an active
 #                      text selection - MT
+#                    - Added subscript and superscript formats with toolbar
+#                      buttons and keyboard short cuts - MT
+#
 #
 #  To Do:            -
 #
@@ -141,7 +144,7 @@ class _text_run(object):
   #  Represent a contiguous span of text sharing identical character styling.
 
   def __init__(self, _text=u"", _font="Sans", _size=11.0, _bold=False,
-               _italic=False, _underline=False, _rgba=None):
+               _italic=False, _underline=False, _rgba=None, _script="normal"):
     if not isinstance(_text, _unicode):
       _text = _text.decode("utf-8", errors="replace")
     self.text = _text  # Unicode string for this run.
@@ -151,6 +154,7 @@ class _text_run(object):
     self.italic = bool(_italic)  # Italic slant flag.
     self.underline = bool(_underline)  # Single underline flag.
     self.rgba = _rgba  # Optional (r, g, b, a) float tuple, or None for default black.
+    self.script = _script if _script in ("sub", "super") else "normal"  # Script mode: "normal", "sub", or "super".
 
   def _same_style(self, _other):
     #  Return True when two runs have identical formatting and can be merged.
@@ -161,6 +165,7 @@ class _text_run(object):
       and self.italic == _other.italic
       and self.underline == _other.underline
       and self.rgba == _other.rgba
+      and self.script == _other.script
     )
     return _result
 
@@ -168,9 +173,10 @@ class _text_run(object):
     #  Create an independent copy of this run, optionally replacing its text.
     _text = self.text if _new_text is None else _new_text
     _result = _text_run(
-      _text, self.font, self.size, self.bold, self.italic, self.underline, self.rgba
+      _text, self.font, self.size, self.bold, self.italic, self.underline, self.rgba, self.script
     )
     return _result
+
 
 
 class _paragraph(object):
@@ -666,12 +672,15 @@ class _document_window(Gtk.Window):
     self._format_toolbar = self._create_format_toolbar()
     _vbox.pack_start(self._format_toolbar, False, False, 0)
 
-    # - Bind Ctrl+B, Ctrl+I, and Ctrl+U directly to the formatting
-    #   toggle buttons so keyboard shortcuts share their exact state.
+    # - Bind Ctrl+B, Ctrl+I, Ctrl+U, Ctrl+= (Subscript), and Ctrl+Shift+= (Superscript)
+    #   directly to the formatting toggle buttons so keyboard shortcuts share their exact state.
     for _accel, _toggle_button in [
       ("<Control>b", self._button_bold),
       ("<Control>i", self._button_italic),
-      ("<Control>u", self._button_underline)
+      ("<Control>u", self._button_underline),
+      ("<Control>equal", self._button_subscript),
+      ("<Control><Shift>equal", self._button_superscript),
+      ("<Control><Shift>plus", self._button_superscript)
     ]:
       _key, _mods = Gtk.accelerator_parse(_accel)
       self._accel_group.connect(
@@ -680,6 +689,7 @@ class _document_window(Gtk.Window):
           _btn.set_active(not _btn.get_active()), True
         )[1]
       )
+
 
     #  Scrolled container with dark grey WordPad-style desk backdrop around the white page.
     self._scrolled = Gtk.ScrolledWindow()
@@ -791,7 +801,7 @@ class _document_window(Gtk.Window):
     _right_pixels = max(0, int(round(float(self._model.margin_right) * _pixels_per_twip)))
     _top_pixels = max(0, int(round(float(self._model.margin_top) * _pixels_per_twip)))
     _bottom_pixels = max(0, int(round(float(self._model.margin_bottom) * _pixels_per_twip)))
-    self._page_box.set_size_request(_sheet_width, _sheet_height)
+    self._page_box.set_size_request(_sheet_width, -1)
     self._textview._set_sheet_width(_sheet_width)
     self._textview.set_size_request(_sheet_width, _sheet_height)
     self._textview.set_left_margin(_left_pixels)
@@ -1404,6 +1414,18 @@ class _document_window(Gtk.Window):
     self._button_underline.connect("toggled", lambda _widget: self._toggle_char_attr("underline", _widget.get_active()))
     _toolbar.insert(self._button_underline, -1)
 
+    self._button_subscript = Gtk.ToggleToolButton()
+    self._button_subscript.set_icon_widget(Gtk.Image.new_from_pixbuf(self._make_script_icon("sub")))
+    self._button_subscript.set_tooltip_text("Subscript")
+    self._button_subscript.connect("toggled", lambda _widget: self._toggle_script("sub", _widget.get_active()))
+    _toolbar.insert(self._button_subscript, -1)
+
+    self._button_superscript = Gtk.ToggleToolButton()
+    self._button_superscript.set_icon_widget(Gtk.Image.new_from_pixbuf(self._make_script_icon("super")))
+    self._button_superscript.set_tooltip_text("Superscript")
+    self._button_superscript.connect("toggled", lambda _widget: self._toggle_script("super", _widget.get_active()))
+    _toolbar.insert(self._button_superscript, -1)
+
     self._current_rgba = Gdk.RGBA()
     self._current_rgba.red, self._current_rgba.green, self._current_rgba.blue, self._current_rgba.alpha = (0.0, 0.0, 0.0, 1.0)
     self._button_color = Gtk.ToolButton()
@@ -1531,6 +1553,24 @@ class _document_window(Gtk.Window):
 #     _result = _combo
 #     return _result
 
+  def _make_script_icon(self, _mode):
+    #  Draw a crisp Cairo pixbuf icon depicting 'x2' subscript or superscript for the toolbar.
+    _size = getattr(self, "_toolbar_pixel_size", 24)
+    _surface = cairo.ImageSurface(cairo.FORMAT_ARGB32, _size, _size)
+    _cr = cairo.Context(_surface)
+    _cr.scale(_size / 24.0, _size / 24.0)
+    _cr.set_source_rgb(0.15, 0.15, 0.15)
+    _cr.select_font_face("Sans", cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_BOLD)
+    _cr.set_font_size(14.0)
+    _cr.move_to(4.0, 16.5)
+    _cr.show_text("x")
+    _cr.set_font_size(9.5)
+    _sub_y = 20.5 if _mode == "sub" else 10.5
+    _cr.move_to(13.0, _sub_y)
+    _cr.show_text("2")
+    _result = Gdk.pixbuf_get_from_surface(_surface, 0, 0, _size, _size)
+    return _result
+
   def _make_list_icon(self, _style):
     #  Draw a 24x24 Cairo pixbuf thumbnail representing the given list style for the combo box.
     _size = getattr(self, "_toolbar_pixel_size", 24)  # Default to large (24 px)  if not set.
@@ -1598,11 +1638,27 @@ class _document_window(Gtk.Window):
     if _run.underline:
       _tags.append(_tag_table.lookup("underline"))
 
-    #  Look up or create a cached tag for this (font_family, point_size) pair.
-    _font_key = ("font", _run.font, round(_run.size, 2))
+    #  Look up or create a cached tag for this (font_family, point_size, script) tuple.
+    _script_mode = getattr(_run, "script", "normal")
+    _font_key = ("font", _run.font, round(_run.size, 2), _script_mode)
     _font_tag = self._tag_cache.get(_font_key)
     if _font_tag is None:
-      _font_tag = self._buffer.create_tag(None, family=_run.font, size_points=_run.size)
+      if _script_mode == "super":
+        _scaled_size = max(1.0, _run.size * 0.68)
+        _rise_pango = int(round(0.42 * _run.size * Pango.SCALE))
+        _font_tag = self._buffer.create_tag(
+          None, family=_run.font, size_points=_scaled_size, rise=_rise_pango
+        )
+      elif _script_mode == "sub":
+        _scaled_size = max(1.0, _run.size * 0.68)
+        _rise_pango = int(round(-0.22 * _run.size * Pango.SCALE))
+        _font_tag = self._buffer.create_tag(
+          None, family=_run.font, size_points=_scaled_size, rise=_rise_pango
+        )
+      else:
+        _font_tag = self._buffer.create_tag(
+          None, family=_run.font, size_points=_run.size, rise=0
+        )
       self._tag_cache[_font_key] = _font_tag
     _tags.append(_font_tag)
 
@@ -1701,6 +1757,7 @@ class _document_window(Gtk.Window):
           _marker_style.bold = False
           _marker_style.italic = False
           _marker_style.underline = False
+          _marker_style.script = "normal"
           _marker_tags.extend(self._get_run_tags(_marker_style))
           self._buffer.insert_with_tags(_insert_iter, _marker, *_marker_tags)
 
@@ -1789,6 +1846,7 @@ class _document_window(Gtk.Window):
       GLib.idle_add(_restore_scroll, priority=GLib.PRIORITY_LOW)
     self._update_title()
     self._sync_toolbar_to_cursor()
+    GLib.idle_add(self._page_box.queue_resize, priority=GLib.PRIORITY_LOW)
     _result = None
     return _result
 
@@ -1836,6 +1894,9 @@ class _document_window(Gtk.Window):
       self._button_bold.set_active(_active_style.bold)
       self._button_italic.set_active(_active_style.italic)
       self._button_underline.set_active(_active_style.underline)
+      _active_script = getattr(_active_style, "script", "normal")
+      self._button_subscript.set_active(_active_script == "sub")
+      self._button_superscript.set_active(_active_script == "super")
 
       _font_model = self._font_combo.get_model()
       _font_count = len(_font_model) if _font_model is not None else 0
@@ -1907,6 +1968,26 @@ class _document_window(Gtk.Window):
       _style = self._active_style()
       setattr(_style, _attr, _value)
       self._pending_style = _style
+
+  def _toggle_script(self, _mode, _active):
+    #  Toggle subscript or superscript mutually exclusively on the selection or pending style.
+    if not self._updating_toolbar:
+      _new_script = _mode if _active else "normal"
+      self._updating_toolbar = True
+      try:
+        self._button_subscript.set_active(_new_script == "sub")
+        self._button_superscript.set_active(_new_script == "super")
+      finally:
+        self._updating_toolbar = False
+      _start_pos, _end_pos = self._get_model_selection()
+      if _start_pos != _end_pos:
+        self._model._push_undo(_start_pos)
+        self._model._apply_run_style(*(_start_pos + _end_pos), script=_new_script)
+        self._sync_view_from_model(_start_pos, _end_pos)
+      else:
+        _style = self._active_style()
+        _style.script = _new_script
+        self._pending_style = _style
 
   def _schedule_view_sync(self, _cursor_pos, _sel_bound_pos=None):
     #  Defer buffer rebuild until after GTK finishes unwinding active TextBuffer signals.
@@ -2774,9 +2855,20 @@ class _document_window(Gtk.Window):
     def _build_run_markup(_run, _text, _allow_underline=True):
       #  Wrap a text segment in a Pango span tag matching the run's style attributes.
       _use_underline = _run.underline and _allow_underline
+      _script_mode = getattr(_run, "script", "normal")
+      if _script_mode == "super":
+        _effective_size = max(1.0, _run.size * 0.68)
+        _rise_pango = int(round(0.42 * _run.size * Pango.SCALE))
+      elif _script_mode == "sub":
+        _effective_size = max(1.0, _run.size * 0.68)
+        _rise_pango = int(round(-0.22 * _run.size * Pango.SCALE))
+      else:
+        _effective_size = _run.size
+        _rise_pango = 0
       _attributes = [
         u'font_family="' + _escape_markup(_run.font) + u'"',
-        u'size="' + format(int(round(_run.size * Pango.SCALE)), "d") + u'"',
+        u'size="' + format(int(round(_effective_size * Pango.SCALE)), "d") + u'"',
+        u'rise="' + format(_rise_pango, "d") + u'"',
         u'weight="' + (u"bold" if _run.bold else u"normal") + u'"',
         u'style="' + (u"italic" if _run.italic else u"normal") + u'"',
         u'underline="' + (u"single" if _use_underline else u"none") + u'"'
@@ -2812,6 +2904,7 @@ class _document_window(Gtk.Window):
         _marker_run.bold = False
         _marker_run.italic = False
         _marker_run.underline = False
+        _marker_run.script = "normal"
         _marker_layout.set_markup(_build_run_markup(_marker_run, _marker_label, False))
         _marker_left_points = max(
           0.0, _left_margin_points + _half_tab_pt + _user_left_points + _user_first_points
@@ -3239,10 +3332,15 @@ class _document_window(Gtk.Window):
             _escaped_chars.append(
               _char.replace("\\", "\\\\").replace("{", "\\{").replace("}", "\\}")
             )
+        _script_flag = (
+          "\\super" if _run.script == "super"
+          else ("\\sub" if _run.script == "sub" else "")
+        )
         _style_flags = (
           ("\\b" if _run.bold else "")
           + ("\\i" if _run.italic else "")
           + ("\\ul" if _run.underline else "")
+          + _script_flag
         )
         _out.append(
           "{\\f" + format(_font_index, "d")
@@ -3360,7 +3458,7 @@ class _document_window(Gtk.Window):
     _state = {
       "font": self._model.default_font, "size": self._model.default_size,
       "bold": False, "italic": False, "underline": False, "rgba": None,
-      "align": "left", "left_indent": 0, "first_indent": 0,
+      "script": "normal", "align": "left", "left_indent": 0, "first_indent": 0,
       "list_style": "none", "skip": False
     }
     _stack = []
@@ -3467,7 +3565,7 @@ class _document_window(Gtk.Window):
     _para.align = _state["align"]
     _run = _text_run(
       _char, _state["font"], _state["size"], _state["bold"],
-      _state["italic"], _state["underline"], _state["rgba"]
+      _state["italic"], _state["underline"], _state["rgba"], _state["script"]
     )
     _para.runs.append(_run)
     _para._normalize()
@@ -3512,6 +3610,12 @@ class _document_window(Gtk.Window):
       _state["underline"] = (_val != 0)
     elif _word == "ulnone":
       _state["underline"] = False
+    elif _word == "super":
+      _state["script"] = "normal" if _val == 0 else "super"
+    elif _word == "sub":
+      _state["script"] = "normal" if _val == 0 else "sub"
+    elif _word == "nosupersub":
+      _state["script"] = "normal"
     elif _word == "f" and _val is not None:
       _state["font"] = _font_map.get(_val, self._model.default_font)
     elif _word == "fs" and _val is not None:
