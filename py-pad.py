@@ -68,6 +68,7 @@
 #                      text selection - MT
 #                    - Added subscript and superscript formats with toolbar
 #                      buttons and keyboard short cuts - MT
+#                    - Attempt to pass thru any unrecognized RTF tags - MT
 #
 #
 #  To Do:            -
@@ -136,15 +137,12 @@ def _error(_message):
   raise SystemExit
 
 
-#
-#-- Structured document model (independent of GTK rendering).
-#
-
 class _text_run(object):
   #  Represent a contiguous span of text sharing identical character styling.
 
   def __init__(self, _text=u"", _font="Sans", _size=11.0, _bold=False,
-               _italic=False, _underline=False, _rgba=None, _script="normal"):
+               _italic=False, _underline=False, _rgba=None, _script="normal",
+               _extra_rtf=""):
     if not isinstance(_text, _unicode):
       _text = _text.decode("utf-8", errors="replace")
     self.text = _text  # Unicode string for this run.
@@ -155,6 +153,7 @@ class _text_run(object):
     self.underline = bool(_underline)  # Single underline flag.
     self.rgba = _rgba  # Optional (r, g, b, a) float tuple, or None for default black.
     self.script = _script if _script in ("sub", "super") else "normal"  # Script mode: "normal", "sub", or "super".
+    self.extra_rtf = _extra_rtf if _extra_rtf is not None else ""  # Preserved unknown inline RTF control words.
 
   def _same_style(self, _other):
     #  Return True when two runs have identical formatting and can be merged.
@@ -166,6 +165,7 @@ class _text_run(object):
       and self.underline == _other.underline
       and self.rgba == _other.rgba
       and self.script == _other.script
+      and self.extra_rtf == _other.extra_rtf
     )
     return _result
 
@@ -173,18 +173,18 @@ class _text_run(object):
     #  Create an independent copy of this run, optionally replacing its text.
     _text = self.text if _new_text is None else _new_text
     _result = _text_run(
-      _text, self.font, self.size, self.bold, self.italic, self.underline, self.rgba, self.script
+      _text, self.font, self.size, self.bold, self.italic, self.underline,
+      self.rgba, self.script, self.extra_rtf
     )
     return _result
-
 
 
 class _paragraph(object):
   #  Represent a single paragraph with alignment, list metadata, and ordered text runs.
 
   def __init__(self, _align="left", _list_style="none", _list_start=1, _runs=None,
-               _left_indent=0, _first_indent=0):
-    #  Initialize paragraph alignment, list metadata, runs, and user indentation in twips.
+               _left_indent=0, _first_indent=0, _extra_rtf=""):
+    #  Initialize paragraph alignment, list metadata, runs, user indentation, and preserved RTF tags.
     self.align = _align  # Justification mode: "left", "center", "right", or "justify".
     self.list_style = _list_style  # List type: "none", "bullet", "dec", "lcltr", "ucltr", "lcrm", or "ucrm".
     self.list_start = int(_list_start)  # Starting sequence number for ordered list blocks.
@@ -192,6 +192,7 @@ class _paragraph(object):
     _min_left = -360 if self.list_style != "none" else 0
     self.left_indent = max(_min_left, int(_left_indent))  # User left paragraph indent in twips (down to -360 on lists).
     self.first_indent = int(_first_indent)  # User first-line indent offset in twips (signed).
+    self.extra_rtf = _extra_rtf if _extra_rtf is not None else ""  # Preserved unknown paragraph-level RTF control words.
 
   def _plain_text(self):
     #  Return the concatenated plain text of all runs in this paragraph (excluding list markers).
@@ -229,10 +230,11 @@ class _document_model(object):
     self.margin_right = RIGHT_MARGIN * 20  # Right page margin in twips (20 twips per pt).
     self.margin_top = TOP_MARGIN * 20  # Top page margin in twips (20 twips per pt).
     self.margin_bottom = BOTTOM_MARGIN * 20  # Bottom page margin in twips (20 twips per pt).
+    self.extra_header_rtf = ""  # Preserved unknown RTF header control words and groups.
     self.paragraphs = [_paragraph()]  # Always maintain at least one paragraph in the document.
     self.modified = False  # Track whether edits have occurred since last load or save.
-    self._undo_stack = []  # Stack of (cloned_paragraphs, cursor_pos) snapshots.
-    self._redo_stack = []  # Stack of undone (cloned_paragraphs, cursor_pos) snapshots.
+    self._undo_stack = []  # Stack of (cloned_paragraphs, page_geom, cursor_pos) snapshots.
+    self._redo_stack = []  # Stack of undone (cloned_paragraphs, page_geom, cursor_pos) snapshots.
     self._last_undo_key = None  # Active word-coalescing group key, or None between groups.
 
   def _clear(self):
@@ -243,6 +245,7 @@ class _document_model(object):
     self.margin_right = RIGHT_MARGIN * 20  # Right page margin in twips (20 twips per pt).
     self.margin_top = TOP_MARGIN * 20  # Top page margin in twips (20 twips per pt).
     self.margin_bottom = BOTTOM_MARGIN * 20  # Bottom page margin in twips (20 twips per pt).
+    self.extra_header_rtf = ""
     self.paragraphs = [_paragraph()]
     self.modified = False
     self._undo_stack = []
@@ -257,7 +260,7 @@ class _document_model(object):
       _copies.append(
         _paragraph(
           _para.align, _para.list_style, _para.list_start, _run_copies,
-          _para.left_indent, _para.first_indent
+          _para.left_indent, _para.first_indent, _para.extra_rtf
         )
       )
     _result = _copies
@@ -277,7 +280,8 @@ class _document_model(object):
       _page_geom = (
         self.paper_width, self.paper_height,
         self.margin_left, self.margin_right,
-        self.margin_top, self.margin_bottom
+        self.margin_top, self.margin_bottom,
+        self.extra_header_rtf
       )
       self._undo_stack.append((self._clone_paragraphs(), _page_geom, _cursor_pos))
       if len(self._undo_stack) > 100:
@@ -293,7 +297,8 @@ class _document_model(object):
       _current_geom = (
         self.paper_width, self.paper_height,
         self.margin_left, self.margin_right,
-        self.margin_top, self.margin_bottom
+        self.margin_top, self.margin_bottom,
+        self.extra_header_rtf
       )
       self._redo_stack.append((self._clone_paragraphs(), _current_geom, _current_cursor))
       _paras, _page_geom, _pos = self._undo_stack.pop()
@@ -301,7 +306,8 @@ class _document_model(object):
       (
         self.paper_width, self.paper_height,
         self.margin_left, self.margin_right,
-        self.margin_top, self.margin_bottom
+        self.margin_top, self.margin_bottom,
+        self.extra_header_rtf
       ) = _page_geom
       self.modified = True
       _result = _pos
@@ -315,7 +321,8 @@ class _document_model(object):
       _current_geom = (
         self.paper_width, self.paper_height,
         self.margin_left, self.margin_right,
-        self.margin_top, self.margin_bottom
+        self.margin_top, self.margin_bottom,
+        self.extra_header_rtf
       )
       self._undo_stack.append((self._clone_paragraphs(), _current_geom, _current_cursor))
       _paras, _page_geom, _pos = self._redo_stack.pop()
@@ -323,7 +330,8 @@ class _document_model(object):
       (
         self.paper_width, self.paper_height,
         self.margin_left, self.margin_right,
-        self.margin_top, self.margin_bottom
+        self.margin_top, self.margin_bottom,
+        self.extra_header_rtf
       ) = _page_geom
       self.modified = True
       _result = _pos
@@ -486,7 +494,7 @@ class _document_model(object):
         else:
           _new_para = _paragraph(
             _para.align, _para.list_style, 1, _right_runs,
-            _para.left_indent, _para.first_indent
+            _para.left_indent, _para.first_indent, _para.extra_rtf
           )
           _new_para._normalize()
           self.paragraphs.insert(_current_para + 1, _new_para)
@@ -608,6 +616,7 @@ class _document_model(object):
     _result = None
     return _result
 
+
 class _page_text_view(Gtk.TextView):
   #  Gtk.TextView subclass that enforces an exact sheet width so shrinking paper sizes re-wraps text.
 
@@ -625,9 +634,6 @@ class _page_text_view(Gtk.TextView):
     _result = (self._sheet_width, self._sheet_width)
     return _result
 
-#
-#-- Main GTK3 Window & View Renderer (preserving original WordPad UI).
-#
 
 class _document_window(Gtk.Window):
   #  Main application window hosting the menus, two toolbars, page view, and model sync.
@@ -3251,7 +3257,7 @@ class _document_window(Gtk.Window):
       Gtk.main_quit()
 
   def _serialize_rtf(self):
-    #  Serialize self._model into RTF including page geometry, user indent, and list offsets.
+    #  Serialize self._model into RTF including page geometry, user indent, list offsets, and passthrough tags.
     _fonts = [self._model.default_font]
     _colors = []
     for _para in self._model.paragraphs:
@@ -3284,9 +3290,10 @@ class _document_window(Gtk.Window):
       + "\\margt" + format(int(self._model.margin_top), "d")
       + "\\margb" + format(int(self._model.margin_bottom), "d")
     )
+    _extra_header = getattr(self._model, "extra_header_rtf", "")
     _out = [
       "{\\rtf1\\ansi\\deff0{\\fonttbl" + _font_table + "}{\\colortbl" + _colour_table + "}"
-      + _page_header
+      + _page_header + _extra_header
     ]
     _align_map = {"left": "\\ql", "center": "\\qc", "right": "\\qr", "justify": "\\qj"}
     _pn_map = {
@@ -3297,9 +3304,9 @@ class _document_window(Gtk.Window):
       "lcrm": "\\pnlvlbody\\pnlcrm{\\pntxta.}",
       "ucrm": "\\pnlvlbody\\pnucrm{\\pntxta.}"
     }
-
     for _para_index, _para in enumerate(self._model.paragraphs):
-      _out.append("\\pard" + _align_map.get(_para.align, "\\ql"))
+      _para_extra = getattr(_para, "extra_rtf", "")
+      _out.append("\\pard" + _align_map.get(_para.align, "\\ql") + _para_extra)
       if _para.list_style != "none":
         _total_left = 720 + _para.left_indent
         _total_first = -360 + _para.first_indent
@@ -3325,7 +3332,9 @@ class _document_window(Gtk.Window):
         _escaped_chars = []
         for _char in _run.text:
           _code = ord(_char)
-          if _code > 127:
+          if _char == u"\t":
+            _escaped_chars.append("\\tab ")
+          elif _code > 127:
             _signed_code = _code - 65536 if _code > 32767 and _code <= 65535 else _code
             _escaped_chars.append("\\u" + format(_signed_code, "d") + "?")
           else:
@@ -3336,11 +3345,13 @@ class _document_window(Gtk.Window):
           "\\super" if _run.script == "super"
           else ("\\sub" if _run.script == "sub" else "")
         )
+        _extra_flags = getattr(_run, "extra_rtf", "")
         _style_flags = (
           ("\\b" if _run.bold else "")
           + ("\\i" if _run.italic else "")
           + ("\\ul" if _run.underline else "")
           + _script_flag
+          + _extra_flags
         )
         _out.append(
           "{\\f" + format(_font_index, "d")
@@ -3427,14 +3438,15 @@ class _document_window(Gtk.Window):
     return _result
 
   def _deserialize_rtf(self, _raw_bytes):
-    #  Parse RTF groups, tables, lists, runs, and user indentation without list-offset collisions.
+    #  Parse RTF groups, tables, lists, runs, user indentation, and passthrough header/paragraph tags.
     import re
     _text = _raw_bytes.decode("cp1252", errors="replace")
     _font_map = {0: self._model.default_font}
-    for _match in re.finditer(r"\\f(\d+)\\[a-zA-Z0-9]+\s*([^;{}]+);", _text):
+    for _match in re.finditer(r"\\f(\d+)(?:\\[a-zA-Z]+-?\d*\s*)+([^;{}]+);", _text):
       _raw_font = _match.group(2).strip()
       _raw_font = _raw_font.replace("\\\\", "\\").replace("\\{", "{").replace("\\}", "}")
-      _font_map[int(_match.group(1))] = _raw_font
+      if _raw_font:
+        _font_map[int(_match.group(1))] = _raw_font
 
     _color_map = {0: None}
     _color_match = re.search(r"\{\\colortbl\s*([^}]*)\}", _text)
@@ -3459,18 +3471,25 @@ class _document_window(Gtk.Window):
       "font": self._model.default_font, "size": self._model.default_size,
       "bold": False, "italic": False, "underline": False, "rgba": None,
       "script": "normal", "align": "left", "left_indent": 0, "first_indent": 0,
-      "list_style": "none", "skip": False
+      "list_style": "none", "skip": False, "in_header": True,
+      "header_groups": [], "header_extra": {}, "para_extra": {}, "extra_tags": {}
     }
     _stack = []
     _has_explicit_pn = False
+    _root_closed = False
     _scan_index = 0
     _total_length = len(_text)
 
-    while _scan_index < _total_length:
+    while _scan_index < _total_length and not _root_closed:
       _char = _text[_scan_index]
       if _char == "{":
         _brace_offset = _scan_index
-        _stack.append(dict(_state))
+        _saved_state = dict(_state)
+        _saved_state["header_groups"] = list(_state["header_groups"])
+        _saved_state["header_extra"] = dict(_state["header_extra"])
+        _saved_state["para_extra"] = dict(_state["para_extra"])
+        _saved_state["extra_tags"] = dict(_state["extra_tags"])
+        _stack.append(_saved_state)
         _scan_index += 1
         if _text[_scan_index:_scan_index + 2] == "\\*":
           _pn_match = re.match(r"\\\*\\pn\b", _text[_scan_index:_scan_index + 10])
@@ -3481,6 +3500,9 @@ class _document_window(Gtk.Window):
               self._model.paragraphs[-1].list_style = _list_style
               self._model.paragraphs[-1].list_start = _list_start
             _has_explicit_pn = True
+          elif len(_stack) == 2 and _state["in_header"]:
+            _group_body = self._extract_rtf_group(_text, _brace_offset)
+            _state["header_groups"].append("{" + _group_body + "}")
           _state["skip"] = True
         else:
           _group_match = re.match(
@@ -3506,18 +3528,22 @@ class _document_window(Gtk.Window):
       elif _char == "}":
         if _stack:
           _state = _stack.pop()
+          if len(_stack) == 0:
+            _root_closed = True
         _scan_index += 1
       elif _char == "\\":
         _scan_index += 1
         if _scan_index < _total_length:
           if _text[_scan_index] in ("\\", "{", "}"):
             if not _state["skip"]:
+              _state["in_header"] = False
               self._append_rtf_char(_text[_scan_index], _state)
             _scan_index += 1
           elif _text[_scan_index] == "'":
             _hex_digits = _text[_scan_index + 1:_scan_index + 3]
             _scan_index += 3
             if not _state["skip"] and len(_hex_digits) == 2:
+              _state["in_header"] = False
               self._append_rtf_char(
                 bytearray([int(_hex_digits, 16)]).decode("cp1252", errors="replace"),
                 _state
@@ -3538,6 +3564,13 @@ class _document_window(Gtk.Window):
                   else:
                     _active_para.left_indent = max(0, _state["left_indent"])
                     _active_para.first_indent = _state["first_indent"]
+                  _para_extra_parts = []
+                  for _tag_name in sorted(_state["para_extra"].keys()):
+                    _tag_param = _state["para_extra"][_tag_name]
+                    _para_extra_parts.append(
+                      "\\" + _tag_name + (_tag_param if _tag_param is not None else "")
+                    )
+                  _active_para.extra_rtf = "".join(_para_extra_parts)
                   _has_explicit_pn = False
                 self._apply_rtf_word(_word, _param, _state, _font_map, _color_map)
             else:
@@ -3546,8 +3579,16 @@ class _document_window(Gtk.Window):
         _scan_index += 1
       else:
         if not _state["skip"]:
+          _state["in_header"] = False
           self._append_rtf_char(_char, _state)
         _scan_index += 1
+
+    if (
+      len(self._model.paragraphs) > 1
+      and self._model.paragraphs[-1]._length() == 0
+      and self._model.paragraphs[-1].list_style == "none"
+    ):
+      del self._model.paragraphs[-1]
 
     _final_para = self._model.paragraphs[-1]
     if _final_para.list_style != "none":
@@ -3557,15 +3598,37 @@ class _document_window(Gtk.Window):
     else:
       _final_para.left_indent = max(0, _state["left_indent"])
       _final_para.first_indent = _state["first_indent"]
+    _final_extra_parts = []
+    for _tag_name in sorted(_state["para_extra"].keys()):
+      _tag_param = _state["para_extra"][_tag_name]
+      _final_extra_parts.append(
+        "\\" + _tag_name + (_tag_param if _tag_param is not None else "")
+      )
+    _final_para.extra_rtf = "".join(_final_extra_parts)
+
+    _header_parts = list(_state["header_groups"])
+    for _tag_name in sorted(_state["header_extra"].keys()):
+      _tag_param = _state["header_extra"][_tag_name]
+      _header_parts.append(
+        "\\" + _tag_name + (_tag_param if _tag_param is not None else "")
+      )
+    self._model.extra_header_rtf = "".join(_header_parts)
     self._model.modified = False
 
   def _append_rtf_char(self, _char, _state):
-    #  Append a single decoded RTF character to the active paragraph in self._model.
+    #  Append a single decoded RTF character and preserved inline RTF tags to the active paragraph.
     _para = self._model.paragraphs[-1]
     _para.align = _state["align"]
+    _extra_tags = _state.get("extra_tags", {})
+    _extra_parts = []
+    for _tag_name in sorted(_extra_tags.keys()):
+      _tag_param = _extra_tags[_tag_name]
+      _extra_parts.append("\\" + _tag_name + (_tag_param if _tag_param is not None else ""))
+    _extra_rtf = "".join(_extra_parts)
     _run = _text_run(
       _char, _state["font"], _state["size"], _state["bold"],
-      _state["italic"], _state["underline"], _state["rgba"], _state["script"]
+      _state["italic"], _state["underline"], _state["rgba"], _state["script"],
+      _extra_rtf
     )
     _para.runs.append(_run)
     _para._normalize()
@@ -3574,16 +3637,39 @@ class _document_window(Gtk.Window):
     #  Update active RTF parser state, page geometry, or emit breaks and characters.
     _val = int(_param) if _param is not None else None
     if _word == "par":
-      self._model.paragraphs.append(_paragraph(_state["align"], "none", 1, []))
+      _state["in_header"] = False
+      _para_extra_parts = []
+      _para_extra = _state.get("para_extra", {})
+      for _tag_name in sorted(_para_extra.keys()):
+        _tag_param = _para_extra[_tag_name]
+        _para_extra_parts.append(
+          "\\" + _tag_name + (_tag_param if _tag_param is not None else "")
+        )
+      self._model.paragraphs.append(
+        _paragraph(_state["align"], "none", 1, [], 0, 0, "".join(_para_extra_parts))
+      )
     elif _word == "tab":
+      _state["in_header"] = False
       self._append_rtf_char(u"\t", _state)
     elif _word == "u" and _val is not None:
+      _state["in_header"] = False
       _code = _val + 65536 if _val < 0 else _val
       self._append_rtf_char(_unichr(_code), _state)
     elif _word == "pard":
+      _state["in_header"] = False
       _state["align"] = "left"
       _state["left_indent"] = 0
       _state["first_indent"] = 0
+      _state["para_extra"] = {}
+    elif _word == "plain":
+      _state["font"] = self._model.default_font
+      _state["size"] = self._model.default_size
+      _state["bold"] = False
+      _state["italic"] = False
+      _state["underline"] = False
+      _state["rgba"] = None
+      _state["script"] = "normal"
+      _state["extra_tags"] = {}
     elif _word == "paperw" and _val is not None and _val > 0:
       self._model.paper_width = _val
     elif _word == "paperh" and _val is not None and _val > 0:
@@ -3597,10 +3683,13 @@ class _document_window(Gtk.Window):
     elif _word == "margb" and _val is not None and _val >= 0:
       self._model.margin_bottom = _val
     elif _word in ("ql", "qc", "qr", "qj"):
+      _state["in_header"] = False
       _state["align"] = {"ql": "left", "qc": "center", "qr": "right", "qj": "justify"}[_word]
     elif _word == "li" and _val is not None:
+      _state["in_header"] = False
       _state["left_indent"] = max(0, _val)
     elif _word == "fi" and _val is not None:
+      _state["in_header"] = False
       _state["first_indent"] = _val
     elif _word == "b":
       _state["bold"] = (_val != 0)
@@ -3622,6 +3711,29 @@ class _document_window(Gtk.Window):
       _state["size"] = max(1.0, _val / 2.0)
     elif _word == "cf" and _val is not None:
       _state["rgba"] = _color_map.get(_val, None)
+    elif _word in (
+      "sb", "sa", "sl", "slmult", "ri",
+      "keep", "keepn", "widowctrl", "nowidowctrl", "pagebb", "tx"
+    ):
+      _para_extra = _state.setdefault("para_extra", {})
+      if _param == "0" and _word in ("keep", "keepn", "widowctrl", "pagebb", "slmult"):
+        _para_extra.pop(_word, None)
+      else:
+        _para_extra[_word] = _param
+    elif _word in ("deflang", "deflangfe", "viewkind", "viewscale", "uc"):
+      if _state.get("in_header", False):
+        _header_extra = _state.setdefault("header_extra", {})
+        _header_extra[_word] = _param
+    elif _word not in (
+      "rtf", "ansi", "ansicpg", "deff", "page",
+      "sect", "sectd", "trowd", "cell", "row", "intbl", "itap",
+      "highlight", "cb", "chshdng", "chcbpat"
+    ):
+      _extra_tags = _state.setdefault("extra_tags", {})
+      if _param == "0":
+        _extra_tags.pop(_word, None)
+      else:
+        _extra_tags[_word] = _param
 
   def _load_file(self, _path):
     #  Load an RTF or UTF-8 plain-text file into self._model and sync the view.

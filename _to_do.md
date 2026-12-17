@@ -79,22 +79,22 @@ Shall we start with the next steps on the to do list (or let me know if you spot
   - [X] Document workspace is resized correctly when page size is changed.
   - [X] Update the document workspace immediately if the page size or layout are modified in print preview (not just when print preview is closed).
 
-
-## To Do
-
 - **Rationalise formatting menu:**
   - [ ] Combine bullet style and numbering into a single list entry.
   - [ ] Add Page format item to set page size and layout
 
+- **Bug Fix:**
+  - [X] Fix double-deletion bug when typing over an active text selection.
+
 - **Subscript and superscript:**
-  - [ ] Add mutually exclusive `script` (`"none"`, `"sub"`, `"super"`) styling on `_text_run`.
-  - [ ] Add Windows 7 WordPad-style toolbar buttons (`x₂` and `x²`) with `Ctrl+=` and `Ctrl+Shift+=` (`Ctrl++`) shortcuts, Pango baseline/size rendering, and `\sub` / `\super` / `\nosupersub` RTF round-trip support.
+  - [X] Add mutually exclusive `script` (`"none"`, `"sub"`, `"super"`) styling on `_text_run`.
+  - [X] Add toolbar buttons (`x₂` and `x²`) with `Ctrl+=` and `Ctrl+Shift+=` (`Ctrl++`) shortcuts,
+
+
+## To Do
 
 - **Spellcheck (`GtkSpell`):**
   - [ ] Wrap `gi.require_version("GtkSpell", "3.0")` in a `try/except` to attach live red-underline spellchecking to `self._textview` when `gir1.2-gtkspell3-3.0` is installed, while falling back cleanly when absent.
-
-- **Page Format**
-  - [ ] Add a page option to the format menu to allow page size and orientation to be set.
 
 - **Tabs Tabs tops and a Tab bar:**
   - [ ] Tab stops
