@@ -114,6 +114,9 @@ Shall we start with the next steps on the to do list (or let me know if you spot
 - Bug Fix:
   - [X] Refresh Gtk.TextView line layout at the end of _sync_view_from_model so pressing Enter on an indented paragraph positions the cursor at the inherited indent immediately.
 
+• Bug Fix:
+  • [X] Preserve character formatting (such as strikethrough) during compound user-action replacements (e.g. GtkSpell spelling corrections) by capturing the deleted span's style in _on_buffer_delete_range and clearing it on _on_buffer_end_user_action.
+
 ## Session Handoff Notes
 * **GTK3 Layout & Signal Architecture:** Uses `_page_text_view(Gtk.TextView)` overriding `do_get_preferred_width()` inside `self._page_box` (`Gtk.Box`) plus a deferred `GLib.idle_add` resize pass in `_sync_view_from_model` so paper-size changes re-wrap text and update `Gtk.ScrolledWindow` vertical scroll bounds; `Gtk.TextBuffer` `"insert-text"` and `"delete-range"` stop native emission and rebuild via `_schedule_view_sync` (with `"delete-range"` already deleting active selections during overwrite typing).
 * **Runtime & Next Priority:** Running on Linux GTK3 (Python 2.7/3 compatible); attach the latest `py-pad.py` and specify the next `To Do:` feature to implement (e.g., **Zoom**, **Custom tab stops**, **Status bar**, or **Code refactoring**).

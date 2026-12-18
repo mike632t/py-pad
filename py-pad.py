@@ -75,6 +75,7 @@
 #                    - Preserves meta data tags when saving - MT
 #                    - Remembers paragraph indentation when starting a  new
 #                      paragraph - MT
+#                    - Preserve formatting when spell checking - MT
 #
 #
 #  To Do:            -
@@ -86,7 +87,7 @@ import re
 import gi
 
 NAME = "py-pad"
-VERSION = "0.7.0038"
+VERSION = "0.7.0039"
 DATE = "17 Dec 26"
 AUTHOR = "MT"
 
@@ -2633,11 +2634,14 @@ class _document_window(Gtk.Window):
   def _on_buffer_end_user_action(self, _buffer):
     # Close an active GTK user action and hand off its trailing word-coalescing key.
     if not self._syncing_view:
-      _depth = getattr(self, "_user_action_depth", 0)
+      _depth = getattr(self, "_user_action_depth", 0)  # Read active nested user-action depth.
       if _depth > 0:
-        self._user_action_depth = _depth - 1
-      if getattr(self, "_user_action_depth", 0) == 0 and getattr(self, "_user_action_ops", 0) > 1:
-        self._model._last_undo_key = getattr(self, "_user_action_tail_key", None)
+        self._user_action_depth = _depth - 1  # Decrement active user-action nesting counter.
+      if getattr(self, "_user_action_depth", 0) == 0:
+        if getattr(self, "_user_action_ops", 0) > 1:
+          self._model._last_undo_key = getattr(self, "_user_action_tail_key", None)  # Keep trailing word-coalesce key.
+        self._pending_style = None  # Clear any transient style captured during a user-action replacement.
+    return
 
   def _on_buffer_insert_text(self, _buffer, _location, _text, _len):
     # Intercept user text insertion, coalesce word typing or user actions, and schedule view re-render.
@@ -2678,46 +2682,51 @@ class _document_window(Gtk.Window):
   def _on_buffer_delete_range(self, _buffer, _start, _end):
     # Intercept backspace, delete, or cut operations and coalesce single-character word deletes or user actions.
     if not self._syncing_view:
-      _buffer.stop_emission_by_name("delete-range")
-      _start_pos = self._iter_to_model_pos(_start)
-      _end_pos = self._iter_to_model_pos(_end)
+      _buffer.stop_emission_by_name("delete-range")  # Prevent Gtk.TextBuffer from mutating directly.
+      _start_pos = self._iter_to_model_pos(_start)  # Convert start TextIter to (para_index, offset).
+      _end_pos = self._iter_to_model_pos(_end)  # Convert end TextIter to (para_index, offset).
       if _start_pos > _end_pos:
-        _start_pos, _end_pos = _end_pos, _start_pos
+        _start_pos, _end_pos = _end_pos, _start_pos  # Normalize deletion bounds in forward document order.
 
-      _start_line_off = _start.get_line_offset()
-      _para_index = _start_pos[0]
-      _marker_len = self._para_line_map[_para_index][1] if _para_index < len(self._para_line_map) else 0
+      _start_line_off = _start.get_line_offset()  # Measure column offset to detect list marker deletion.
+      _para_index = _start_pos[0]  # Target paragraph index where deletion begins.
+      _marker_len = self._para_line_map[_para_index][1] if _para_index < len(self._para_line_map) else 0  # Read visual marker prefix width.
       if _start_pos[0] == _end_pos[0] and (_end_pos[1] - _start_pos[1]) == 1:
-        _deleted_char = self._model.paragraphs[_para_index]._plain_text()[_start_pos[1]:_end_pos[1]]
+        _deleted_char = self._model.paragraphs[_para_index]._plain_text()[_start_pos[1]:_end_pos[1]]  # Inspect single deleted character.
         if len(_deleted_char) == 1 and not _deleted_char.isspace():
-          _natural_key = ("delete_word", _para_index)
+          _natural_key = ("delete_word", _para_index)  # Coalesce contiguous non-space deletes within the same paragraph.
         else:
-          _natural_key = None
+          _natural_key = None  # Break undo coalescing on whitespace or multi-character deletes.
       else:
-        _natural_key = None
+        _natural_key = None  # Break undo coalescing for multi-character or cross-paragraph deletions.
       if getattr(self, "_user_action_depth", 0) > 0:
-        self._user_action_ops = getattr(self, "_user_action_ops", 0) + 1
-        self._user_action_tail_key = _natural_key
+        self._user_action_ops = getattr(self, "_user_action_ops", 0) + 1  # Count operations inside compound user action.
+        self._user_action_tail_key = _natural_key  # Record trailing word key for subsequent typing.
       if getattr(self, "_user_action_depth", 0) > 0 and getattr(self, "_user_action_ops", 0) > 1:
-        _coalesce_key = ("user_action", getattr(self, "_user_action_id", 0))
+        _coalesce_key = ("user_action", getattr(self, "_user_action_id", 0))  # Group compound actions (e.g., spellcheck replace).
       else:
-        _coalesce_key = _natural_key
-      self._model._push_undo(_end_pos, _coalesce_key)
+        _coalesce_key = _natural_key  # Use single-operation word-coalescing key.
+      self._model._push_undo(_end_pos, _coalesce_key)  # Snapshot model state before applying deletion.
+
+      _replaced_style = None  # Capture styling at deletion start in case a compound action inserts replacement text.
+      if getattr(self, "_user_action_depth", 0) > 0 and _start_pos != _end_pos:
+        _replaced_style = self._model._style_at(*_start_pos)  # Preserve style of replaced word (e.g., GtkSpell correction).
 
       if _start_pos == _end_pos and _start_line_off <= _marker_len:
         if self._model.paragraphs[_para_index].list_style != "none":
-          self._model._apply_paragraph_style(_para_index, _para_index, _list_style="none")
-          _new_pos = (_para_index, 0)
+          self._model._apply_paragraph_style(_para_index, _para_index, _list_style="none")  # Backspace on marker clears list style.
+          _new_pos = (_para_index, 0)  # Place caret at start of un-listed paragraph.
         elif _para_index > 0:
-          _prev_len = self._model.paragraphs[_para_index - 1]._length()
-          _new_pos = self._model._delete_range(_para_index - 1, _prev_len, _para_index, 0)
+          _prev_len = self._model.paragraphs[_para_index - 1]._length()  # Measure end offset of preceding paragraph.
+          _new_pos = self._model._delete_range(_para_index - 1, _prev_len, _para_index, 0)  # Merge current paragraph into previous.
         else:
-          _new_pos = (0, 0)
+          _new_pos = (0, 0)  # Keep caret at document origin when already at top-left.
       else:
-        _new_pos = self._model._delete_range(_start_pos[0], _start_pos[1], _end_pos[0], _end_pos[1])
+        _new_pos = self._model._delete_range(_start_pos[0], _start_pos[1], _end_pos[0], _end_pos[1])  # Delete selected model span.
 
-      self._pending_style = None
-      self._schedule_view_sync(_new_pos, _new_pos)
+      self._pending_style = _replaced_style  # Carry replaced span's style into any immediate compound insertion.
+      self._schedule_view_sync(_new_pos, _new_pos)  # Defer view refresh until GTK finishes processing the signal.
+    return
 
 #   def _on_buffer_begin_user_action(self, _buffer):
 #     #  Track nested GTK user actions so multi-step edits (like spellcheck replacements) share one undo step.
