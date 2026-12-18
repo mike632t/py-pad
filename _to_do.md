@@ -90,17 +90,27 @@ Shall we start with the next steps on the to do list (or let me know if you spot
   - [X] Add mutually exclusive `script` (`"none"`, `"sub"`, `"super"`) styling on `_text_run`.
   - [X] Add toolbar buttons (`x₂` and `x²`) with `Ctrl+=` and `Ctrl+Shift+=` (`Ctrl++`) shortcuts,
 
+- **Spellcheck (`GtkSpell`):**
+  - [X] Wrap `gi.require_version("GtkSpell", "3.0")` in a `try/except` to attach live red-underline spellchecking to `self._textview` when `gir1.2-gtkspell3-3.0` is installed, while falling back cleanly when absent.
+
+
+## Session Handoff Notes
+* **GTK3 Layout & Signal Architecture:** Uses `_page_text_view(Gtk.TextView)` overriding `do_get_preferred_width()` inside `self._page_box` (`Gtk.Box`) plus a deferred `GLib.idle_add` resize pass in `_sync_view_from_model` so paper-size changes re-wrap text and update `Gtk.ScrolledWindow` vertical scroll bounds; `Gtk.TextBuffer` `"insert-text"` and `"delete-range"` stop native emission and rebuild via `_schedule_view_sync` (with `"delete-range"` already deleting active selections during overwrite typing).
+* **Runtime & Next Priority:** Running on Linux GTK3 (Python 2.7/3 compatible); attach the latest `py-pad.py` and specify the next `To Do:` feature to implement (e.g., **Zoom**, **Custom tab stops**, **Status bar**, or **Code refactoring**).
+
 
 ## To Do
 
-- **Spellcheck (`GtkSpell`):**
-  - [ ] Wrap `gi.require_version("GtkSpell", "3.0")` in a `try/except` to attach live red-underline spellchecking to `self._textview` when `gir1.2-gtkspell3-3.0` is installed, while falling back cleanly when absent.
+- **Subscript and superscript:**
+  - [ ] Better icons ?
+
+- ** Strikethru **
+  - [ ] Add `script` (`"none"`, `"strike?"`) styling on `_text_run`.
+  - [ ] Add toolbar button
 
 - **Tabs Tabs tops and a Tab bar:**
   - [ ] Tab stops
   - [ ] Tab bar below formatting toolbar showing tap positions
-
-- **Images:**
 
 - **Nested Tables:**
   - [ ] Parse, serialize, and display nested tables with and without borders
@@ -113,6 +123,138 @@ Shall we start with the next steps on the to do list (or let me know if you spot
 - **Headers, footers, and explicit `\page` breaks:**
   - [ ] Parse, serialize, and paginate RTF headers, footers, and hard page breaks across editor view and print/preview output.
 
+- **Images:**
+  - [ ] Copy/paste image?
+  - [ ] Add a new menu `Insert -> Image`
+  - [ ] PNG
+  - [ ] BMP
+  - [ ] SVG
+  - [ ] JPG (maybe) what
+
 - **Caja & File Manager Integration (`.desktop` + MIME):**
   - [ ] Drop a `py-pad.desktop` file into `~/.local/share/applications/` with `MimeType=application/rtf;text/rtf;` so Caja and Raspberry Pi OS's file manager associate `.rtf` files with `py-pad` for double-click opening.
+
+
+
+# Stretch Goals
+
+## Named Paragraph Styles & Markdown Export (2-Phase Implementation Plan)
+
+### Coding & Workflow Rules (Resume Context)
+- **Target File:** `py-pad.py` (Python 2.7 & Python 3 compatible, GTK 3).
+- **Delivery:** Step-by-step, **one routine at a time**, clearly labelled **New** or **Replacement**, anchored by surrounding function names/context (no line numbers).
+- **Formatting & Style:** Base **6-space margin** with **2-space nesting**; local variables prefixed with `_` (`_leading_underscore`); single-entry/single-exit functions (`_result = ...; return _result`); structured loops without `break` or `continue`; prose comments explaining intent; layout units in **twips** (`720 twips` = 0.5 in, `360 twips` = 0.25 in, `20 twips` = 1 pt).
+
+
+### Phase 1: Named Paragraph Styles & RTF `{\stylesheet}` Persistence
+
+#### 1. Style Definitions Table (Module-Level Constant `_PARAGRAPH_STYLES`)
+Define an ordered list/dict of built-in styles with RTF `\sN` IDs, display labels, shortcuts, paragraph geometry, and run formatting:
+- **`Normal`** (`\s0`, `Ctrl+Alt+0`): `font="Sans"`, `size=11.0`, `bold=False`, `italic=False`, `align="left"`, `left_indent=0`, `first_indent=0`, `extra_rtf=""`, `next_style="Normal"`
+- **`Heading 1`** (`\s1`, `Ctrl+Alt+1`): `font="Sans"`, `size=18.0`, `bold=True`, `italic=False`, `align="left"`, `left_indent=0`, `first_indent=0`, `extra_rtf="\\keepn\\sa120\\sb240"`, `next_style="Normal"`
+- **`Heading 2`** (`\s2`, `Ctrl+Alt+2`): `font="Sans"`, `size=14.0`, `bold=True`, `italic=False`, `align="left"`, `left_indent=0`, `first_indent=0`, `extra_rtf="\\keepn\\sa80\\sb200"`, `next_style="Normal"`
+- **`Heading 3`** (`\s3`, `Ctrl+Alt+3`): `font="Sans"`, `size=12.0`, `bold=True`, `italic=False`, `align="left"`, `left_indent=0`, `first_indent=0`, `extra_rtf="\\keepn\\sa60\\sb160"`, `next_style="Normal"`
+- **`Quote`** (`\s4`, `Ctrl+Alt+Q`): `font="Sans"`, `size=11.0`, `bold=False`, `italic=True`, `align="left"`, `left_indent=720`, `first_indent=0`, `extra_rtf="\\sa120"`, `next_style="Quote"`
+- **`Code Block`** (`\s5`, `Ctrl+Alt+C`): `font="Monospace"`, `size=10.0`, `bold=False`, `italic=False`, `align="left"`, `left_indent=360`, `first_indent=0`, `extra_rtf=""`, `next_style="Code Block"`
+
+#### 2. Model Updates (`_paragraph` & `_document_model`)
+- **`_paragraph.__init__`:** Add `_style_name="Normal"` -> `self.style_name`.
+- **`_document_model._clone_paragraphs`:** Copy `_para.style_name` into cloned `_paragraph` instances so Undo/Redo preserves paragraph styles.
+- **`_document_model._insert_text`:** When splitting a paragraph on `u"\n"`, assign `next_style` from `_PARAGRAPH_STYLES` to the new trailing paragraph (so pressing `Enter` after `Heading 1/2/3` automatically switches the new paragraph to `Normal`, while `Quote` and `Code Block` continue in the same style).
+- **`_document_model._apply_named_style(_start_para, _end_para, _style_name)` (New):** Applies the style's `style_name`, `align`, `left_indent`, `first_indent`, and `extra_rtf` to each paragraph in range, and updates all runs in those paragraphs (or sets `_pending_style` if the paragraph is empty) to match the style's `font`, `size`, `bold`, and `italic`.
+
+#### 3. RTF Serialization & Deserialization (`_serialize_rtf`, `_deserialize_rtf`, `_apply_rtf_word`)
+- **`_serialize_rtf`:**
+  - Emit a standard `{\stylesheet ...}` group in the RTF header right after `{\colortbl ...}` defining `{\s0 ... Normal;}`, `{\s1 ... Heading 1;}`, `{\s2 ... Heading 2;}`, `{\s3 ... Heading 3;}`, `{\s4 ... Quote;}`, `{\s5 ... Code Block;}` (ensuring `"Monospace"` is registered in `\fonttbl` when `Code Block` is present).
+  - Emit `\sN` immediately after `\pard` for every paragraph (`\s0` for `Normal`, `\s1` for `Heading 1`, etc.), alongside explicit `\fs`, `\b`, `\i`, `\li`, and `extra_rtf` so Word, LibreOffice, and WordPad all render it accurately.
+- **`_deserialize_rtf` & `_apply_rtf_word`:**
+  - Parse `{\stylesheet ...}` entries (`\s(\d+)... ([^;{}]+);`) into a `_style_map` (`{0: "Normal", 1: "Heading 1", ...}`), matching known names case-insensitively to `_PARAGRAPH_STYLES` (and falling back to `"Normal"` for unknown external style names while still preserving their explicit formatting).
+  - Track `"style_name": "Normal"` in `_state` (resetting to `"Normal"` on `\pard`, updating on `\sN` when `N` is in `_style_map`, and storing onto `_paragraph.style_name` on `\par` and EOF).
+
+#### 4. UI Controls & Keyboard Shortcuts (`_document_window`)
+- **Format Bar:** Add a `Gtk.ComboBoxText` style selector (`self._combo_style`) at the far left of `_format_toolbar` (before the font selector), guarded by `self._updating_toolbar` and synced in `_update_toolbar_state` whenever the caret moves.
+- **Format Menu & Accelerators:** Add a `Format -> Style` submenu with items and accelerators (`Ctrl+Alt+0`, `Ctrl+Alt+1`, `Ctrl+Alt+2`, `Ctrl+Alt+3`, `Ctrl+Alt+Q`, `Ctrl+Alt+C`) wired to `_on_style_selected(_style_name)`.
+
+---
+
+### Phase 2: Save Document as Markdown (via File Type Selection)(`File -> Save As...`)
+
+#### 1. Model-to-Markdown Serializer (`_serialize_markdown(self)` — New)
+Walk `self._model.paragraphs` and each paragraph's `_text_run` list to produce clean UTF-8 CommonMark / GitHub-Flavored Markdown:
+- **Block-level mapping (`_para.style_name` & `_para.list_style`):**
+  - `Heading 1` -> `# <inline_md>\n\n`
+  - `Heading 2` -> `## <inline_md>\n\n`
+  - `Heading 3` -> `### <inline_md>\n\n`
+  - `Quote` -> `> <inline_md>\n\n`
+  - `Code Block` -> Group consecutive `Code Block` paragraphs into a single fenced block (` ```\n<plain_lines>\n```\n\n `) without escaping inner code characters.
+  - Bullet list (`list_style == "bullet"`) -> `<indent>- <inline_md>\n` (with `<indent> = "  " * max(0, _para.left_indent // 720)`), separated from surrounding non-list blocks by a blank line.
+  - Ordered list (`dec`, `lcltr`, `ucltr`, `lcrm`, `ucrm`) -> `<indent><num>. <inline_md>\n` using `self._model._get_list_number(_para_index)` so custom `list_start` numbers are preserved.
+  - `Normal` -> `<inline_md>\n\n` (skipping redundant trailing blank lines at EOF).
+- **Inline run mapping (`_format_markdown_runs(self, _para)` — New):**
+  - Escape unintended Markdown control characters (`\`, `` ` ``, `*`, `_`, `[`, `]`, leading `#`/`>`/`-`) in non-code runs.
+  - Extract leading/trailing whitespace outside emphasis delimiters so `"bold "` becomes `**bold** ` rather than `**bold **`.
+  - Apply inline formatting wrappers:
+    - Monospace font (`_run.font.lower() in ("monospace", "courier", "courier new")`) -> `` `<text>` ``
+    - Bold + Italic -> `***<text>***`, Bold -> `**<text>**`, Italic -> `*<text>*`
+    - Strikethrough (`"\\strike"` in `_run.extra_rtf`) -> `~~<text>~~`
+    - Underline (`_run.underline`) -> `<u><text></u>`
+    - Script (`"sub"` / `"super"`) -> `<sub><text></sub>` / `<sup><text></sup>`
+
+#### 2. Save / Save As File Type Integration (`_add_file_filters`, `_on_save_as`, `_save_to_path`)
+- **`_add_file_filters`:** Add a `Markdown (*.md)` file filter (`*.md`, `*.markdown`, `text/markdown`) alongside `Rich Text (*.rtf)` and `All Files (*)` (keeping `File` menu clean without a separate export menu entry).
+- **`_on_save_as` & `_save_to_path`:**
+  - When the user selects the `Markdown (*.md)` filter in **Save As** (or types a `.md` / `.markdown` filename), automatically append `.md` if no extension was entered and serialize via `self._serialize_markdown().encode("utf-8")` instead of `_serialize_rtf()`.
+  - Keep `self._current_file` pointing to the `.rtf` source path when saving to `.md` (or update cleanly if saving directly to `.md`) so subsequent `Ctrl+S` saves continue preserving full RTF formatting unless explicitly saving a `.md` file.
+
+
+## User Interface Enhancements
+
+### Phase 1: Toolbar Enhancement to Accommodate Styles (Classic Word-Style Layout)
+
+To fit the **Style** dropdown comfortably without crowding narrow windows (inspired by classic Word formatting toolbars):
+- **Format Bar (`_format_toolbar`) Left-to-Right Order:**
+  1. **Style selector (`Gtk.ComboBoxText`):** `Normal`, `Heading 1`, `Heading 2`, `Heading 3`, `Heading 4`, `Quote`, `Code Block` (synced in `_update_toolbar_state`).
+  2. **Font family selector (`Gtk.ComboBoxText`)** + **Font size selector (`Gtk.ComboBoxText`)**.
+  3. **Inline character toggles:** **Bold**, **Italic**, **Underline**, **Subscript**, **Superscript**, and **Text Colour**.
+  4. **Paragraph controls:** **Align Left / Center / Right / Justify**, **List (Bullet / Numbered)**, and **Increase / Decrease Indent**.
+- **Optional Compact / 2-Row Split:** If the horizontal width exceeds compact window sizes, allow splitting into either a wider default window width (`~860–920 px`) or two clean Format rows:
+  - **Row 1 (Character & Style):** `Style` | `Font` | `Size` | `B` `I` `U` `x₂` `x²` | `Colour`
+  - **Row 2 (Paragraph & Lists):** `Align Left / Center / Right / Justify` | `Numbering` `Bullets` | `Decrease / Increase Indent`
+
+### Phase 2: Subscript & Superscript Placement (Menus & Custom Font Dialog)
+
+- **Format Menu (`Format -> Style` or directly under `Format -> Font...`):**
+  - Add check menu items **`Sub_script`** (`Ctrl+=` or `Ctrl+Shift+B`) and **`Su_perscript`** (`Ctrl+Shift+=`) right below `Font...` in the `Format` menu (mutually exclusive: enabling one clears the other) so keyboard shortcuts and menu discovery work even when the Format Bar is hidden.
+- **Custom Font Dialog (`_on_font_dialog`):**
+  - Replace the stock `Gtk.FontChooserDialog` (which lacks script and colour controls) with a custom `Gtk.Dialog` (`_font_dialog`) containing:
+    - **Font Family**, **Style (Regular / Bold / Italic / Bold Italic)**, and **Size** lists (or embedded `Gtk.FontChooserWidget`).
+    - **Effects** frame with checkboxes for **Underline**, **Superscript**, and **Subscript** (mutually exclusive radio/checkbox pair) plus a **Text Colour** `Gtk.ColorButton`.
+    - Live **Preview** box showing the combined font, size, colour, underline, and sub/superscript position.
+
+
+## Save preferences
+
+### Phase 1. Storage & Menu Entry
+- **Config File:** Store user settings in .INI file under `GLib.get_user_config_dir()` (`~/.config/wordpad/wordpad.ini`), loaded on startup with safe defaults and saved automatically when clicking **OK** in Preferences.
+- **Menu Entry:** Add a separator + **`_Preferences...`** (`Ctrl+,`) at the bottom of the **`Edit`** menu (`_create_menubar`).
+
+### Phase 2. Tabbed Preferences Dialog (`_on_preferences_dialog`)
+- **Tab 1 — General & Spellcheck:**
+  - Default font family & size for new documents.
+  - Default page size (A4 / Letter / etc.) and default margins.
+  - Enable spellcheck on startup (`True`/`False`) and default spellcheck dictionary (`en_GB`, `en_US`, etc.).
+- **Tab 2 — Paragraph Styles:**
+  - Select any style (`Normal`, `Heading 1–4`, `Quote`, `Code Block`) and customize its **Font**, **Size**, **Bold**, **Italic**, **Alignment**, **Left Indent**, and **Space Before/After** (`\sb`/`\sa`), with a **Reset to Defaults** button.
+  - Saved definitions override `_PARAGRAPH_STYLES` at runtime and serialize directly into `{\stylesheet ...}` when saving `.rtf` files.
+
+
+- **Tab 3 — Font Translation (Windows/WordPad -> Linux):**  OPTIONAL prefer to load settings
+  - Editable mapping table (`source_font -> target_font`) applied during `_deserialize_rtf` when a document's `\fonttbl` specifies a Windows font not installed on Linux:
+    - `Arial` -> `Liberation Sans` (or `Sans`)
+    - `Times New Roman` -> `Liberation Serif` (or `Serif`)
+    - `Courier New` -> `Liberation Mono` (or `Monospace`)
+    - `Calibri` -> `Carlito` (or `Sans`)
+    - `Cambria` -> `Caladea` (or `Serif`)
+    - `Segoe UI` / `Tahoma` / `Verdana` -> `Sans`
+  - Optional checkbox: *"Only translate when source font is not installed locally"* (checked via Pango font family list) and *"Preserve original font name on RTF export"* if desired.
 
