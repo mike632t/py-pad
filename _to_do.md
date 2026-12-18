@@ -19,6 +19,12 @@ Shall we start with the next steps on the to do list (or let me know if you spot
 - **Review the attached files and confirm you have loaded all coding conventions and workflow rules:** step-by-step delivery, one routine at a time labeled **New** or **Replacement**, base 6-space margin with 2-space nesting, `_leading_underscore` full descriptive variable names, single-entry/single-exit `_result`, structured loops without `break`/`continue`, explanatory prose comments, and Python 2.7/3 compatibility.
 
 
+### Coding & Workflow Rules (Resume Context)
+- **Target File:** `py-pad.py` (Python 2.7 & Python 3 compatible, GTK 3).
+- **Delivery:** Step-by-step, **one routine at a time**, clearly labelled **New** or **Replacement**, anchored by surrounding function names/context (no line numbers).
+- **Formatting & Style:** Base **6-space margin** with **2-space nesting**; local variables prefixed with `_` (`_leading_underscore`); single-entry/single-exit functions (`_result = ...; return _result`); structured loops without `break` or `continue`; prose comments explaining intent; layout units in **twips** (`720 twips` = 0.5 in, `360 twips` = 0.25 in, `20 twips` = 1 pt).
+
+
 ## Completed Work
 
 - **Separated Document Model from GTK View (v0.5):**
@@ -80,8 +86,8 @@ Shall we start with the next steps on the to do list (or let me know if you spot
   - [X] Update the document workspace immediately if the page size or layout are modified in print preview (not just when print preview is closed).
 
 - **Rationalise formatting menu:**
-  - [ ] Combine bullet style and numbering into a single list entry.
-  - [ ] Add Page format item to set page size and layout
+  - [X] Combine bullet style and numbering into a single list entry.
+  - [X] Add Page format item to set page size and layout
 
 - **Bug Fix:**
   - [X] Fix double-deletion bug when typing over an active text selection.
@@ -93,6 +99,20 @@ Shall we start with the next steps on the to do list (or let me know if you spot
 - **Spellcheck (`GtkSpell`):**
   - [X] Wrap `gi.require_version("GtkSpell", "3.0")` in a `try/except` to attach live red-underline spellchecking to `self._textview` when `gir1.2-gtkspell3-3.0` is installed, while falling back cleanly when absent.
 
+- **Strikethrough and hidden text**
+  - [x] Add `strike` and `hidden` boolean attributes on `_text_run`, Font dialog checkboxes, RTF `\strike` / `\v` serialization, and print markup.
+
+- **Subscript and superscript:**
+  - [X] Remove icons from toolbar
+
+- Metadata Round-Trip:
+  - [X] Preserve \info and safe header destination groups verbatim into self._model.rtf_header_extra in _deserialize_rtf so document metadata survives save/reopen without leaking across File -> New.
+
+- Paste unformatted:
+  - [X] Connect populate-popup to _on_context_popup to insert a Paste Unformatted menu item directly below Paste in the editor right-click menu.
+
+- Bug Fix:
+  - [X] Refresh Gtk.TextView line layout at the end of _sync_view_from_model so pressing Enter on an indented paragraph positions the cursor at the inherited indent immediately.
 
 ## Session Handoff Notes
 * **GTK3 Layout & Signal Architecture:** Uses `_page_text_view(Gtk.TextView)` overriding `do_get_preferred_width()` inside `self._page_box` (`Gtk.Box`) plus a deferred `GLib.idle_add` resize pass in `_sync_view_from_model` so paper-size changes re-wrap text and update `Gtk.ScrolledWindow` vertical scroll bounds; `Gtk.TextBuffer` `"insert-text"` and `"delete-range"` stop native emission and rebuild via `_schedule_view_sync` (with `"delete-range"` already deleting active selections during overwrite typing).
@@ -100,13 +120,6 @@ Shall we start with the next steps on the to do list (or let me know if you spot
 
 
 ## To Do
-
-- **Subscript and superscript:**
-  - [ ] Better icons ?
-
-- ** Strikethru **
-  - [ ] Add `script` (`"none"`, `"strike?"`) styling on `_text_run`.
-  - [ ] Add toolbar button
 
 - **Tabs Tabs tops and a Tab bar:**
   - [ ] Tab stops

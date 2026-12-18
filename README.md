@@ -23,6 +23,7 @@ this README!).
 * Text can be formatted using different fonts, sizes, styles, and colours.
 * Numbered and unnumbered lists, paragraph alignment, and indentation.
 * Undo/Redo and bidirectional Find & Replace.
+* Spell checker (GtkSpell 3).
 * Print and Print preview.
 * Reads and writes Rich Text Format (`.rtf`) files.
 * Defaults to UTF-8 plain text for other file types.
@@ -51,6 +52,8 @@ and  Paste preserve the formatting by default with an option to allow plain
 text to be pasted without any formatting.
 
 Find and replace support forward and backward searches.
+
+`Search -> Find`, `Search -> Find Next`, `Search -> Find Previous`, `Search -> Replace`
 
 #### File Handling & Printing
 
@@ -97,7 +100,8 @@ attributes, indentation and alignment.
 #### Keyboard shortcuts
 
 * New (`Ctrl+N`), Open (`Ctrl+O`), Save (`Ctrl+S`), Print (`Ctrl+P`)
-* Bold (`Ctrl+B`), Italic (`Ctrl+I`), Underline (`Ctrl+U`), Subscript (`Ctrl+=`), Superscript (`Ctrl+Shift+=`)
+* Bold (`Ctrl+B`), Italic (`Ctrl+I`), Underline (`Ctrl+U`),
+* Subscript (`Ctrl+=`), Superscript (`Ctrl+Shift+=`), Strikethrough (`Ctrl+Shift+X`)
 * Cut (`Ctrl+X`), Copy (`Ctrl+C`), Paste (`Ctrl+V`), Paste Unformatted (`Ctrl+Shift+V`)
 * Undo (`Ctrl+Z`), Redo (`Ctrl+Y`)
 * Find (`Ctrl+F`), Replace (`Ctrl+H`)
