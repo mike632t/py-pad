@@ -69,6 +69,7 @@
 #                    - Added subscript and superscript formats with toolbar
 #                      buttons and keyboard short cuts - MT
 #                    - Attempt to pass thru any unrecognized RTF tags - MT
+#              0.7   - Added spell checking using GTK spell - MT
 #
 #
 #  To Do:            -
@@ -79,7 +80,7 @@ import cairo
 import gi
 
 NAME = "py-pad"
-VERSION = "0.6.0031"
+VERSION = "0.7.0034"
 DATE = "17 Dec 26"
 AUTHOR = "MT"
 
@@ -98,6 +99,14 @@ DEFAULT_FONT = "Sans 11"
 gi.require_version("PangoCairo", "1.0")
 gi.require_version("Gtk", "3.0")
 from gi.repository import Gtk, Gdk, GLib, GdkPixbuf, Pango, PangoCairo
+
+try:
+  gi.require_version("GtkSpell", "3.0")
+  from gi.repository import GtkSpell
+  _GTKSPELL_AVAILABLE = True
+except (ImportError, ValueError):
+  GtkSpell = None
+  _GTKSPELL_AVAILABLE = False
 
 if sys.version_info[0] >= 3:
   _unichr = chr
@@ -722,9 +731,13 @@ class _document_window(Gtk.Window):
     self._textview.get_style_context().add_class("document-page")
 
     self._buffer = self._textview.get_buffer()
+    self._buffer = self._textview.get_buffer()
     self._setup_tags()
+    self._init_spellcheck()
 
     #  Connect buffer mutation and caret movement signals to synchronize with _document_model.
+    self._buffer.connect("begin-user-action", self._on_buffer_begin_user_action)
+    self._buffer.connect("end-user-action", self._on_buffer_end_user_action)
     self._buffer.connect("insert-text", self._on_buffer_insert_text)
     self._buffer.connect("delete-range", self._on_buffer_delete_range)
     self._buffer.connect("mark-set", self._on_buffer_mark_set)
@@ -1124,7 +1137,7 @@ class _document_window(Gtk.Window):
     return _result
 
   def _create_menubar(self):
-    #  Build the menu bar (File, Edit, Search, View, Format, Help)
+    #  Build the menu bar (File, Edit, Search, View, Format, Tools, Help)
     #  with optional desktop menu icons.
     _menubar = Gtk.MenuBar()
 
@@ -1247,6 +1260,42 @@ class _document_window(Gtk.Window):
       _menu_item.connect("activate", _callback)
       _format_menu.append(_menu_item)
     _menubar.append(_format_item)
+
+    #  Tools menu: Spellcheck, Spellcheck Language.
+    _tools_menu = Gtk.Menu()
+    _tools_item = Gtk.MenuItem.new_with_mnemonic("_Tools")
+    _tools_item.set_submenu(_tools_menu)
+    self._menu_spellcheck = Gtk.CheckMenuItem.new_with_mnemonic("Spell_check")
+    self._menu_spellcheck.set_active(False)
+    self._menu_spellcheck.set_sensitive(False)
+    self._menu_spellcheck.connect(
+      "toggled", lambda _widget: self._set_spellcheck_enabled(_widget.get_active())
+    )
+    _tools_menu.append(self._menu_spellcheck)
+
+    _lang_submenu = Gtk.Menu()
+    self._menu_spell_lang_item = Gtk.MenuItem.new_with_mnemonic("_Language")
+    self._menu_spell_lang_item.set_submenu(_lang_submenu)
+    self._menu_spell_lang_item.set_sensitive(False)
+    self._spell_lang_items = {}
+    if _GTKSPELL_AVAILABLE and GtkSpell is not None:
+      try:
+        _avail_langs = sorted(list(GtkSpell.Checker.get_language_list()))
+      except Exception:
+        _avail_langs = []
+      _radio_group = []
+      for _lang_code in _avail_langs:
+        try:
+          _lang_label = GtkSpell.Checker.decode_language_code(_lang_code) or _lang_code
+        except Exception:
+          _lang_label = _lang_code
+        _radio_item = Gtk.RadioMenuItem.new_with_label(_radio_group, _lang_label)
+        _radio_group = _radio_item.get_group()
+        _radio_item.connect("toggled", self._on_spell_language_selected, _lang_code)
+        _lang_submenu.append(_radio_item)
+        self._spell_lang_items[_lang_code] = _radio_item
+    _tools_menu.append(self._menu_spell_lang_item)
+    _menubar.append(_tools_item)
 
     #  Help menu: About.
     _help_menu = Gtk.Menu()
@@ -1632,6 +1681,90 @@ class _document_window(Gtk.Window):
     self._buffer.create_tag("bold", weight=Pango.Weight.BOLD)
     self._buffer.create_tag("italic", style=Pango.Style.ITALIC)
     self._buffer.create_tag("underline", underline=Pango.Underline.SINGLE)
+
+  def _init_spellcheck(self):
+    #  Initialize GtkSpell checker on self._textview if GtkSpell and dictionaries are available.
+    self._spell_checker = None
+    self._spell_languages = []
+    self._spell_lang_items = {}
+    self._updating_spell_menu = False
+
+    if _GTKSPELL_AVAILABLE and GtkSpell is not None:
+      try:
+        _langs = list(GtkSpell.Checker.get_language_list())
+      except Exception:
+        _langs = []
+      self._spell_languages = sorted(_langs)
+
+      if self._spell_languages:
+        try:
+          _checker = GtkSpell.Checker()
+          _checker.set_language(None)
+          _checker.attach(self._textview)
+          _checker.connect("language-changed", self._on_spell_checker_language_changed)
+          self._spell_checker = _checker
+        except Exception:
+          self._spell_checker = None
+
+    _has_spell = self._spell_checker is not None
+    if getattr(self, "_menu_spellcheck", None) is not None:
+      self._updating_spell_menu = True
+      try:
+        self._menu_spellcheck.set_active(_has_spell)
+        self._menu_spellcheck.set_sensitive(_has_spell)
+      finally:
+        self._updating_spell_menu = False
+    if getattr(self, "_menu_spell_lang_item", None) is not None:
+      self._menu_spell_lang_item.set_sensitive(_has_spell)
+    if _has_spell:
+      self._sync_spell_language_menu()
+
+  def _set_spellcheck_enabled(self, _enabled):
+    #  Attach or detach self._spell_checker on self._textview when toggled in the Edit menu.
+    if not getattr(self, "_updating_spell_menu", False) and self._spell_checker is not None:
+      if _enabled:
+        try:
+          self._spell_checker.attach(self._textview)
+          self._spell_checker.recheck_all()
+        except Exception:
+          pass
+      else:
+        try:
+          self._spell_checker.detach()
+        except Exception:
+          pass
+      if getattr(self, "_menu_spell_lang_item", None) is not None:
+        self._menu_spell_lang_item.set_sensitive(bool(_enabled))
+
+  def _on_spell_language_selected(self, _widget, _lang_code):
+    #  Switch the active GtkSpell dictionary when a language radio item is chosen.
+    if not getattr(self, "_updating_spell_menu", False) and _widget.get_active():
+      if self._spell_checker is not None:
+        try:
+          self._spell_checker.set_language(_lang_code)
+          if getattr(self, "_menu_spellcheck", None) is not None and not self._menu_spellcheck.get_active():
+            self._menu_spellcheck.set_active(True)
+          self._spell_checker.recheck_all()
+        except Exception:
+          pass
+
+  def _on_spell_checker_language_changed(self, _checker, _new_lang):
+    #  Synchronize the Edit -> Spellcheck Language submenu when changed via the right-click menu.
+    self._sync_spell_language_menu()
+
+  def _sync_spell_language_menu(self):
+    #  Select the radio menu item matching self._spell_checker.get_language().
+    if self._spell_checker is not None and getattr(self, "_spell_lang_items", None):
+      try:
+        _active_lang = self._spell_checker.get_language() or ""
+      except Exception:
+        _active_lang = ""
+      self._updating_spell_menu = True
+      try:
+        if _active_lang in self._spell_lang_items:
+          self._spell_lang_items[_active_lang].set_active(True)
+      finally:
+        self._updating_spell_menu = False
 
   def _get_run_tags(self, _run):
     #  Return a list of pooled Gtk.TextTag objects matching a _text_run's formatting.
@@ -2095,8 +2228,27 @@ class _document_window(Gtk.Window):
     _dialog.run()
     _dialog.destroy()
 
+  def _on_buffer_begin_user_action(self, _buffer):
+    #  Track nested GTK user actions so multi-step edits (like spellcheck or over-typing) share one undo step.
+    if not self._syncing_view:
+      _depth = getattr(self, "_user_action_depth", 0)
+      if _depth == 0:
+        self._user_action_id = getattr(self, "_user_action_id", 0) + 1
+        self._user_action_ops = 0
+        self._user_action_tail_key = None
+      self._user_action_depth = _depth + 1
+
+  def _on_buffer_end_user_action(self, _buffer):
+    #  Close an active GTK user action and hand off its trailing word-coalescing key.
+    if not self._syncing_view:
+      _depth = getattr(self, "_user_action_depth", 0)
+      if _depth > 0:
+        self._user_action_depth = _depth - 1
+      if getattr(self, "_user_action_depth", 0) == 0 and getattr(self, "_user_action_ops", 0) > 1:
+        self._model._last_undo_key = getattr(self, "_user_action_tail_key", None)
+
   def _on_buffer_insert_text(self, _buffer, _location, _text, _len):
-    #  Intercept user text insertion, coalesce word typing, and schedule view re-render.
+    #  Intercept user text insertion, coalesce word typing or user actions, and schedule view re-render.
     if not self._syncing_view:
       _buffer.stop_emission_by_name("insert-text")
       if not isinstance(_text, _unicode):
@@ -2107,9 +2259,16 @@ class _document_window(Gtk.Window):
       else:
         _insert_para, _insert_offset = self._iter_to_model_pos(_location)
       if len(_text) == 1 and not _text.isspace():
-        _coalesce_key = ("insert_word", _insert_para)
+        _natural_key = ("insert_word", _insert_para)
       else:
-        _coalesce_key = None
+        _natural_key = None
+      if getattr(self, "_user_action_depth", 0) > 0:
+        self._user_action_ops = getattr(self, "_user_action_ops", 0) + 1
+        self._user_action_tail_key = _natural_key
+      if getattr(self, "_user_action_depth", 0) > 0 and getattr(self, "_user_action_ops", 0) > 1:
+        _coalesce_key = ("user_action", getattr(self, "_user_action_id", 0))
+      else:
+        _coalesce_key = _natural_key
       self._model._push_undo((_insert_para, _insert_offset), _coalesce_key)
       _style = (
         self._pending_style
@@ -2125,7 +2284,7 @@ class _document_window(Gtk.Window):
       self._schedule_view_sync(_new_pos, _new_pos)
 
   def _on_buffer_delete_range(self, _buffer, _start, _end):
-    #  Intercept backspace, delete, or cut operations and coalesce single-character word deletes.
+    #  Intercept backspace, delete, or cut operations and coalesce single-character word deletes or user actions.
     if not self._syncing_view:
       _buffer.stop_emission_by_name("delete-range")
       _start_pos = self._iter_to_model_pos(_start)
@@ -2136,11 +2295,21 @@ class _document_window(Gtk.Window):
       _start_line_off = _start.get_line_offset()
       _para_index = _start_pos[0]
       _marker_len = self._para_line_map[_para_index][1] if _para_index < len(self._para_line_map) else 0
-      _coalesce_key = None
       if _start_pos[0] == _end_pos[0] and (_end_pos[1] - _start_pos[1]) == 1:
         _deleted_char = self._model.paragraphs[_para_index]._plain_text()[_start_pos[1]:_end_pos[1]]
         if len(_deleted_char) == 1 and not _deleted_char.isspace():
-          _coalesce_key = ("delete_word", _para_index)
+          _natural_key = ("delete_word", _para_index)
+        else:
+          _natural_key = None
+      else:
+        _natural_key = None
+      if getattr(self, "_user_action_depth", 0) > 0:
+        self._user_action_ops = getattr(self, "_user_action_ops", 0) + 1
+        self._user_action_tail_key = _natural_key
+      if getattr(self, "_user_action_depth", 0) > 0 and getattr(self, "_user_action_ops", 0) > 1:
+        _coalesce_key = ("user_action", getattr(self, "_user_action_id", 0))
+      else:
+        _coalesce_key = _natural_key
       self._model._push_undo(_end_pos, _coalesce_key)
 
       if _start_pos == _end_pos and _start_line_off <= _marker_len:
@@ -2157,6 +2326,98 @@ class _document_window(Gtk.Window):
 
       self._pending_style = None
       self._schedule_view_sync(_new_pos, _new_pos)
+
+#   def _on_buffer_begin_user_action(self, _buffer):
+#     #  Track nested GTK user actions so multi-step edits (like spellcheck replacements) share one undo step.
+#     if not self._syncing_view:
+#       _depth = getattr(self, "_user_action_depth", 0)
+#       if _depth == 0:
+#         self._user_action_id = getattr(self, "_user_action_id", 0) + 1
+#         self._user_action_ops = 0
+#       self._user_action_depth = _depth + 1
+
+#   def _on_buffer_end_user_action(self, _buffer):
+#     #  Close an active GTK user action without breaking single-keystroke word coalescing.
+#     if not self._syncing_view:
+#       _depth = getattr(self, "_user_action_depth", 0)
+#       if _depth > 0:
+#         self._user_action_depth = _depth - 1
+#       if getattr(self, "_user_action_depth", 0) == 0 and getattr(self, "_user_action_ops", 0) > 1:
+#         self._model._last_undo_key = None
+
+#   def _on_buffer_insert_text(self, _buffer, _location, _text, _len):
+#     #  Intercept user text insertion, coalesce word typing or user actions, and schedule view re-render.
+#     if not self._syncing_view:
+#       _buffer.stop_emission_by_name("insert-text")
+#       if not isinstance(_text, _unicode):
+#         _text = _text.decode("utf-8", errors="replace")
+#       if self._buffer.get_has_selection():
+#         #  _on_buffer_delete_range already deleted the selection in self._model; insert at its start.
+#         _insert_para, _insert_offset = self._get_model_selection()[0]
+#       else:
+#         _insert_para, _insert_offset = self._iter_to_model_pos(_location)
+#       if getattr(self, "_user_action_depth", 0) > 0:
+#         self._user_action_ops = getattr(self, "_user_action_ops", 0) + 1
+#       if getattr(self, "_user_action_depth", 0) > 0 and getattr(self, "_user_action_ops", 0) > 1:
+#         _coalesce_key = ("user_action", getattr(self, "_user_action_id", 0))
+#       elif len(_text) == 1 and not _text.isspace():
+#         _coalesce_key = ("insert_word", _insert_para)
+#       else:
+#         _coalesce_key = None
+#       self._model._push_undo((_insert_para, _insert_offset), _coalesce_key)
+#       _style = (
+#         self._pending_style
+#         if self._pending_style is not None
+#         else self._model._style_at(_insert_para, _insert_offset)
+#       )
+#       _new_pos = self._model._insert_text(_insert_para, _insert_offset, _text, _style)
+#       #  Preserve the active character style across a trailing newline into an empty paragraph.
+#       if _text.endswith(u"\n") and self._model.paragraphs[_new_pos[0]]._length() == 0:
+#         self._pending_style = _style._clone(u"")
+#       else:
+#         self._pending_style = None
+#       self._schedule_view_sync(_new_pos, _new_pos)
+
+#   def _on_buffer_delete_range(self, _buffer, _start, _end):
+#     #  Intercept backspace, delete, or cut operations and coalesce single-character word deletes or user actions.
+#     if not self._syncing_view:
+#       _buffer.stop_emission_by_name("delete-range")
+#       _start_pos = self._iter_to_model_pos(_start)
+#       _end_pos = self._iter_to_model_pos(_end)
+#       if _start_pos > _end_pos:
+#         _start_pos, _end_pos = _end_pos, _start_pos
+
+#       _start_line_off = _start.get_line_offset()
+#       _para_index = _start_pos[0]
+#       _marker_len = self._para_line_map[_para_index][1] if _para_index < len(self._para_line_map) else 0
+#       if getattr(self, "_user_action_depth", 0) > 0:
+#         self._user_action_ops = getattr(self, "_user_action_ops", 0) + 1
+#       if getattr(self, "_user_action_depth", 0) > 0 and getattr(self, "_user_action_ops", 0) > 1:
+#         _coalesce_key = ("user_action", getattr(self, "_user_action_id", 0))
+#       elif _start_pos[0] == _end_pos[0] and (_end_pos[1] - _start_pos[1]) == 1:
+#         _deleted_char = self._model.paragraphs[_para_index]._plain_text()[_start_pos[1]:_end_pos[1]]
+#         if len(_deleted_char) == 1 and not _deleted_char.isspace():
+#           _coalesce_key = ("delete_word", _para_index)
+#         else:
+#           _coalesce_key = None
+#       else:
+#         _coalesce_key = None
+#       self._model._push_undo(_end_pos, _coalesce_key)
+
+#       if _start_pos == _end_pos and _start_line_off <= _marker_len:
+#         if self._model.paragraphs[_para_index].list_style != "none":
+#           self._model._apply_paragraph_style(_para_index, _para_index, _list_style="none")
+#           _new_pos = (_para_index, 0)
+#         elif _para_index > 0:
+#           _prev_len = self._model.paragraphs[_para_index - 1]._length()
+#           _new_pos = self._model._delete_range(_para_index - 1, _prev_len, _para_index, 0)
+#         else:
+#           _new_pos = (0, 0)
+#       else:
+#         _new_pos = self._model._delete_range(_start_pos[0], _start_pos[1], _end_pos[0], _end_pos[1])
+
+#       self._pending_style = None
+#       self._schedule_view_sync(_new_pos, _new_pos)
 
   def _on_font_combo_changed(self, _widget):
     #  Apply the selected font family to the selection or upcoming typing style.
@@ -3472,6 +3733,7 @@ class _document_window(Gtk.Window):
       "bold": False, "italic": False, "underline": False, "rgba": None,
       "script": "normal", "align": "left", "left_indent": 0, "first_indent": 0,
       "list_style": "none", "skip": False, "in_header": True,
+      "uc": 1, "skip_chars": 0,
       "header_groups": [], "header_extra": {}, "para_extra": {}, "extra_tags": {}
     }
     _stack = []
@@ -3536,18 +3798,24 @@ class _document_window(Gtk.Window):
         if _scan_index < _total_length:
           if _text[_scan_index] in ("\\", "{", "}"):
             if not _state["skip"]:
-              _state["in_header"] = False
-              self._append_rtf_char(_text[_scan_index], _state)
+              if _state.get("skip_chars", 0) > 0:
+                _state["skip_chars"] -= 1
+              else:
+                _state["in_header"] = False
+                self._append_rtf_char(_text[_scan_index], _state)
             _scan_index += 1
           elif _text[_scan_index] == "'":
             _hex_digits = _text[_scan_index + 1:_scan_index + 3]
             _scan_index += 3
             if not _state["skip"] and len(_hex_digits) == 2:
-              _state["in_header"] = False
-              self._append_rtf_char(
-                bytearray([int(_hex_digits, 16)]).decode("cp1252", errors="replace"),
-                _state
-              )
+              if _state.get("skip_chars", 0) > 0:
+                _state["skip_chars"] -= 1
+              else:
+                _state["in_header"] = False
+                self._append_rtf_char(
+                  bytearray([int(_hex_digits, 16)]).decode("cp1252", errors="replace"),
+                  _state
+                )
           else:
             _word_match = re.match(r"([a-zA-Z]+)(-?\d+)? ?", _text[_scan_index:])
             if _word_match:
@@ -3579,8 +3847,11 @@ class _document_window(Gtk.Window):
         _scan_index += 1
       else:
         if not _state["skip"]:
-          _state["in_header"] = False
-          self._append_rtf_char(_char, _state)
+          if _state.get("skip_chars", 0) > 0:
+            _state["skip_chars"] -= 1
+          else:
+            _state["in_header"] = False
+            self._append_rtf_char(_char, _state)
         _scan_index += 1
 
     if (
@@ -3655,6 +3926,12 @@ class _document_window(Gtk.Window):
       _state["in_header"] = False
       _code = _val + 65536 if _val < 0 else _val
       self._append_rtf_char(_unichr(_code), _state)
+      _state["skip_chars"] = _state.get("uc", 1)
+    elif _word == "uc" and _val is not None:
+      _state["uc"] = max(0, _val)
+      if _state.get("in_header", False):
+        _header_extra = _state.setdefault("header_extra", {})
+        _header_extra[_word] = _param
     elif _word == "pard":
       _state["in_header"] = False
       _state["align"] = "left"
@@ -3720,7 +3997,7 @@ class _document_window(Gtk.Window):
         _para_extra.pop(_word, None)
       else:
         _para_extra[_word] = _param
-    elif _word in ("deflang", "deflangfe", "viewkind", "viewscale", "uc"):
+    elif _word in ("deflang", "deflangfe", "viewkind", "viewscale"):
       if _state.get("in_header", False):
         _header_extra = _state.setdefault("header_extra", {})
         _header_extra[_word] = _param

@@ -14,7 +14,7 @@ this README!).
 ### Requirements
 
 * Python 2.7 or Python 3.x
-* GTK 3
+* GTK 3 GTKspell 3
 
 
 ### Features
@@ -71,6 +71,7 @@ and orientation to be modified.
 * **Search** - `Find...` (`Ctrl+F`), `Find Next` (`Ctrl+G`), `Find Previous` (`Ctrl+Shift+G`), and `Replace...` (`Ctrl+H`).
 * **View** - `Toolbar` and `Format Bar` visibility toggles.
 * **Format** - `Font...`, `List...`, `Paragraph...`, and `Page...` configuration dialogs.
+* **Tools** - `Spellcheck`, `Language` toggle spell checking and select language.
 * **Help** - `About` dialog displaying version and author details.
 
 #### Standard Toolbar
@@ -108,6 +109,7 @@ Install dependencies for Python 3.
 ```
 $ sudo apt-get update
 $ sudo apt-get install python3-gi-cairo
+$ sudo apt-get install gir1.2-gtkspell3-3.0
 $ sudo apt-get install python-is-python3 gir1.2-gtk-3.0
 ```
 
