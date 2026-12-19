@@ -11,13 +11,14 @@ Shall we start with the next steps on the to do list (or let me know if you spot
 
 ## Coding Conventions & Workflow Rules
 
-- **Provide all code changes step-by-step, one routine at a time**, clearly labelled as **New** or **Replacement**.
+- **Provide all code changes step-by-step, one routine at a time**, clearly labelled as **New** or **Replacement**.  Code should be provided in sections less then 115 lines long to avoid overflowing the textbox..
 - **Python 2.7 & Python 3 compatible** (`# -*- coding: utf-8 -*-`, `_unichr` / `_unicode`).
 - **Local variables** prefixed with `_` using full descriptive names; single-exit functions/methods (`_result = ...; return _result`).
 - **Layout & Geometry Rules:** All measurements use **twips** (`96 DPI px = twips * 96 / 1440`, `72 DPI pt = twips / 20`, default tab = `720 twips`, list marker = `360 twips`, list text = `720 twips`). In `Gtk.TextView`, `tag.left_margin` replaces `textview.left_margin` (always include `_left_margin_px`) and line-1 `tabs` are relative to `left_margin + indent`. In `_on_print`, render list markers and body text as separate `Pango.Layout` entries (`indent = 0` on body) so tab stops stay positive. State exact px/pt equations before editing layout code.
 - **GTK3 Layout & Signal Architecture:** Uses `_page_text_view(Gtk.TextView)` overriding `do_get_preferred_width()` inside `self._page_box` (`Gtk.Box`) plus a deferred `GLib.idle_add` resize pass in `_sync_view_from_model` so paper-size changes re-wrap text and update `Gtk.ScrolledWindow` vertical scroll bounds; `Gtk.TextBuffer` `"insert-text"` and `"delete-range"` stop native emission and rebuild via `_schedule_view_sync` (with `"delete-range"` already deleting active selections during overwrite typing).
 - **Style Guide** Ask for style guide document if not provided.
 - **Review the attached files and confirm you have loaded all coding conventions and workflow rules:** step-by-step delivery, one routine at a time labeled **New** or **Replacement**, base 6-space margin with 2-space nesting, `_leading_underscore` full descriptive variable names, single-entry/single-exit `_result`, structured loops without `break`/`continue`, explanatory prose comments, and Python 2.7/3 compatibility.
+
 
 
 ### Coding & Workflow Rules (Resume Context)
@@ -28,47 +29,56 @@ Shall we start with the next steps on the to do list (or let me know if you spot
 
 ## Completed Work
 
+
 - **Separated Document Model from GTK View (v0.5):**
   - [X] Added `_text_run` (text, font, size, bold, italic, underline, rgba) with run-merging (`normalize_runs`).
   - [X] Added `_paragraph` (alignment, list style, list start number, ordered runs).
   - [X] Added `_document_model` to manage text insertion, paragraph splitting/merging, range deletion, run/paragraph styling, style inheritance across empty paragraphs (`style_at`), and automatic list numbering (`bullet`, `dec`, `lcltr`, `ucltr`, `lcrm`, `ucrm`).
+
 - **Deterministic GTK View & Tag Pooling (v0.5):**
   - [X] Replaced buffer-scanning with `_sync_view_from_model` and `_tag_cache` to reuse `Gtk.TextTag` instances without leaking anonymous tags.
   - [X] Added bidirectional coordinate mapping (`_iter_to_model_pos` / `_model_pos_to_iter`) so protected list markers cannot be edited or corrupted.
   - [X] Preserved vertical scroll position across full-buffer re-renders via `_vertical_adjust` / `_vertical_position` (`GLib.PRIORITY_LOW`) and kept the caret onscreen during arrow navigation via `_ensure_cursor_visible`.
+
 - **WordPad List Behaviour & RTF List Support (v0.5 – v0.6):**
   - [X] Updated `_serialize_rtf` and `_deserialize_rtf` (`_parse_rtf_pn_group`, `_infer_list_from_pntext`, `_extract_rtf_group`) to save/load `bullet`, `dec`, `lcltr`, `ucltr`, `lcrm`, `ucrm`, and `\pnstartN` while ignoring `\pnlvlcont` and empty `{\pntext}` groups.
   - [X] Aligned list markers flush with `LEFT_MARGIN` using a `36px` hanging `Pango.TabArray` tab stop and matched marker font/size to the paragraph's active run.
   - [X] Implemented WordPad-matching `Enter`, `Backspace`, `Delete`, and `Left` arrow handling across list items (`_on_textview_key_press`, `_on_buffer_mark_set`, `insert_text`, and `delete_range`).
+
 - **Undo / Redo Stack & Edit Menu Accelerators (v0.6.0013 – v0.6.0014):**
   - [X] Added `_undo_stack` / `_redo_stack` (`_clone_paragraphs`, `push_undo`, `undo`, `redo`, `can_undo`, `can_redo`) to `_document_model`.
   - [X] Added `Gtk.AccelGroup` and wired `_Undo` (`Ctrl+Z`), `_Redo` (`Ctrl+Y`), `Cu_t` (`Ctrl+X`), `_Copy` (`Ctrl+C`), `_Paste` (`Ctrl+V`), `Select _All` (`Ctrl+A`), `_New` (`Ctrl+N`), `_Open...` (`Ctrl+O`), `_Save` (`Ctrl+S`), `_Print...` (`Ctrl+P`), `E_xit` (`Ctrl+Q`), and `_Find...` (`Ctrl+F`).
   - [X] Added `_schedule_view_sync` (`GLib.idle_add` at `GLib.PRIORITY_HIGH_IDLE`) to defer buffer rebuilds out of `insert-text` / `delete-range` signal handlers, resolving multi-item list deletion crashes and subsequent `Delete` key stability.
   - [X] Verified Undo/Redo coverage across all edit and formatting actions and removed unused dead methods (`_make_color_icon`, `_on_bullet_toggled`, `_on_color_set`, `_on_insert_datetime`).
+
+14 Dec 26
+
 - **Rich Multi-Page Printing, Theme Icon Sizing & Justify Toolbar Button (v0.6.0015 – v0.6.0016):**
   - [X] Fixed `_on_print` using `gi.require_version("PangoCairo", "1.0")` and `PangoCairo.show_layout`, rendering multi-page documents with full font, size, bold/italic/underline, color, alignment, and hanging list indentation support (plus XML control character sanitization and UTF-8 byte-length handling).
   - [X] Updated `_create_toolbar`, `_create_format_toolbar`, and `_make_list_icon` to inherit the active GTK3 theme's toolbar icon size (`_toolbar.get_icon_size()` -> `self._toolbar_pixel_size`, defaulting to `24px` / `LARGE_TOOLBAR`).
   - [X] Added `_make_menu_item` using `Gtk.ImageMenuItem` (`set_always_show_image(False)`) so menu icons sit flush in the left gutter and automatically honour desktop `gtk-menu-images` (`org.mate.interface menus-have-icons`).
   - [X] Added the missing `"format-justify-fill"` (`Justify`) radio button to `_create_format_toolbar` and expanded abbreviated variable names across the code base.
 
-
-## Completed (through 0.6.0023)
+15 Sep 26
 
 - **Paragraph Indentation Support:**
   - [X] Added left and first-line paragraph indentation (`\li` / `\fi`) to `_paragraph`, `_serialize_rtf` / `_deserialize_rtf`, `_sync_view_from_model`, `_on_print`, and toolbar/dialog controls.
+
+16 Sep 26
+
 - **Undo / Redo Toolbar & Word-Level Coalescing:**
   - [X] Grouped consecutive character insertions and deletions into word-level undo steps instead of single-character snapshots using `_coalesce_key` (`("insert_word", _para_index)` and `("delete_word", _para_index)`) on `_push_undo`, with resets on `_undo`, `_redo`, `_clear`, and manual caret moves in `_on_buffer_mark_set`.
   - [X] Synchronized `_button_undo` and `_button_redo` sensitivity with `_menu_undo` and `_menu_redo`.
+
 - **Rich Copy, Cut, and Paste:**
   - [X] Preserved paragraph metadata (`align`, `list_style`, `list_start`, `left_indent`, `first_indent`) and cloned `_text_run` slices across `Ctrl+C`/`Ctrl+V`, `Edit` menu actions, and `Gtk.TextView` context-menu clipboard signals, alongside `_on_paste_text` for unformatted paste.
+
 - **Find and Replace:**
   - [X] Implemented `_find_match`, `_find_step`, `_replace_step`, `_on_find_dialog` (`Ctrl+F`), and `_on_replace_dialog` (`Ctrl+H`) with directional `Previous` / `Next` arrow buttons, `Case sensitive` toggle, wrap-around boundary prompts, and `Search -> Find Next` (`Ctrl+G`) / `Find Previous` (`Ctrl+Shift+G`).
+
 - **Formatting Actions & Accelerators:**
   - [X] Fixed run-boundary lookup in `_document_model._style_at` so bold, italic, and underline toggle cleanly both on and off.
   - [X] Bound `Ctrl+B`, `Ctrl+I`, and `Ctrl+U` to the formatting toolbar toggle buttons.
-
-
-## Completed (through 0.6.0026)
 
 - **Bug fixes:**
   - [X] Escape `\`, `{`, and `}` when writing `_font_name` in `_serialize_rtf`, and update `\colortbl` parsing in `_deserialize_rtf` so RTF files with a non-default color entry at index `0` (no leading `;`) are parsed cleanly.
@@ -81,6 +91,8 @@ Shall we start with the next steps on the to do list (or let me know if you spot
 
 - **Indentation:**
   - [X] Add icons to the format toolbar on allow the user to increase or decrease the indentation of a paragraph.
+
+17 Dec 26
 
 - **Bug Fix:**
   - [X] Document workspace is resized correctly when page size is changed.
@@ -99,6 +111,8 @@ Shall we start with the next steps on the to do list (or let me know if you spot
 
 - **Spellcheck (`GtkSpell`):**
   - [X] Wrap `gi.require_version("GtkSpell", "3.0")` in a `try/except` to attach live red-underline spellchecking to `self._textview` when `gir1.2-gtkspell3-3.0` is installed, while falling back cleanly when absent.
+
+18 Dec 26
 
 - **Strikethrough and hidden text**
   - [x] Add `strike` and `hidden` boolean attributes on `_text_run`, Font dialog checkboxes, RTF `\strike` / `\v` serialization, and print markup.
@@ -119,17 +133,26 @@ Shall we start with the next steps on the to do list (or let me know if you spot
   - [X] Preserve character formatting (such as strikethrough) during compound user-action replacements (e.g. GtkSpell spelling corrections) by capturing the deleted span's style in _on_buffer_delete_range and clearing it on _on_buffer_end_user_action.
 
 - Toolbar Layout & Overflow Labels:
-  - [X] Move the Text Colour button to the final position on the formatting toolbar and place an unwired Text Highlight / Background Colour button (format-color-fill / format-fill-color) immediately to its left.
+  - [X] Move the Text Colour button to the final position on the formatting toolbar.
   - [X] Add .set_label(...) to buttons on both the standard and formatting toolbars so narrow-window overflow menus display readable text labels.
 
+19 Dec 26
 
-## Session Handoff Notes
-* **Runtime & Next Priority:** Attach the latest `py-pad.py` and specify the next `To Do:` feature to implement (e.g., **Zoom**, **Custom tab stops**, **Status bar**, or **Code refactoring**).
+- Bug Fix:
+  - [X] Strip `gtkspell-misspelled` via `_on_buffer_apply_tag` on tokens containing digits or mixed normal/sub/superscript runs and guard right-clicks (`_on_textview_button_press`) on non-Latin modifier symbols so GTK spell doesn't crash while allowing valid accented words (`café`, `naïve`) and catching typos like (`cefé`).
+  - [X] Normalize Unicode superscript/subscript modifier glyphs back to ASCII in `_on_paste_text` (**Paste Unformatted**, `Ctrl+Shift+V`) while keeping standard paste (`Ctrl+V`) lossless.
+  - [X] Preserve exact post-delete insertion positions (`_user_action_insert_pos`) and trigger `recheck_all()` on idle after compound `GtkSpell` right-click replacements so corrected words stay in place and remaining document underlines stay active.
+
+- **Paragraph Spacing & Line Spacing:**
+  - [X] Added `space_before` (`\sbN`), `space_after` (`\saN`), `line_spacing` (`\slN\slmult1`, in 240ths of a line), `right_indent` (`\riN`), `page_break_before` (`\pagebb`), `keep` (`\keep`), and `keep_next` (`\keepn`) to `_paragraph` and `_document_model` (`_clone_paragraphs`, `_apply_paragraph_style`, `_insert_text`, `_on_copy`, `_on_paste`).
+  - [X] Rendered paragraph spacing (`pixels_above_lines`, `pixels_below_lines`) and line spacing (`pixels_inside_wrap`) in `_sync_view_from_model` (96 DPI) and `_on_print` / Print Preview (72 DPI), and round-tripped them through `_serialize_rtf` and `_apply_rtf_word`.
+  - [X] Added **Single (1.0)**, **1.5**, and **Double (2.0)** line-spacing radio buttons with Cairo icons (`_make_line_spacing_icon`) to `_create_format_toolbar` before Bold, synced to the cursor in `_sync_toolbar_to_cursor`.
+  - [X] Updated **Format -> Paragraph...** (`_on_paragraph_dialog`) with two aligned columns (**Indentation** + **Alignment** `"Centre"` on the left, **Spacing** `Before`, `After`, and `Line spacing` on the right), delta-only application across multi-paragraph selections, and `520` px default width matched across **Font**, **Paragraph**, and **Bullets and Numbering** dialogs.
 
 
 ## To Do
 
-- **Finish Text Highlighting:**
+- ** Text Highlighting:**
   - [ ] Add bg_rgba attribute to _text_run (__init__, _clone, _same_style, _style_tuple) and update _document_model (_style_at, _apply_char_style, _insert_text) so highlight colours are sampled, applied, and preserved across typing and internal copy/paste.
   - [ ] Convert self._button_highlight to a Gtk.MenuToolButton split dropdown (one-click quick-apply active highlight colour, preset colour swatch menu, **None / Clear Highlight**, and **Custom Colour...** opening Gtk.ColorChooserDialog with a **Clear Highlight** button) and apply Pango background_rgba tags in _sync_view_from_model (keeping list markers unhighlighted).
   - [ ] Support \highlightN / \cbN (and \highlight0 / \cb0 / \plain resets) in \colortbl during RTF serialization and deserialization.

@@ -95,6 +95,7 @@ attributes, indentation and alignment.
 * **Attributes** - `Bold`, `Italic`, `Underline`, `Text Colour` - Control text appearance.
 * **Indentation** - `Increase indent`, `Decrease Indent` - Modify paragraph indentation.
 * **Alignment** - `Left`, `Centre`, `Right`, `Justify` - Change the text justification.
+* **Colour** - `Text Colour` - Change the text colour.
 
 
 #### Keyboard shortcuts
