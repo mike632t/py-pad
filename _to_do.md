@@ -149,6 +149,9 @@ Shall we start with the next steps on the to do list (or let me know if you spot
   - [X] Added **Single (1.0)**, **1.5**, and **Double (2.0)** line-spacing radio buttons with Cairo icons (`_make_line_spacing_icon`) to `_create_format_toolbar` before Bold, synced to the cursor in `_sync_toolbar_to_cursor`.
   - [X] Updated **Format -> Paragraph...** (`_on_paragraph_dialog`) with two aligned columns (**Indentation** + **Alignment** `"Centre"` on the left, **Spacing** `Before`, `After`, and `Line spacing` on the right), delta-only application across multi-paragraph selections, and `520` px default width matched across **Font**, **Paragraph**, and **Bullets and Numbering** dialogs.
 
+- **Dialog Layout & Cross-Distro Alignment:**
+  - [x] Updated **Format -> Paragraph...** (`_on_paragraph_dialog`) with two aligned columns (**Indentation** + **Alignment** `"Centre"` on the left, **Spacing** `Before`, `After`, and `Line spacing` on the right), delta-only updates across multi-paragraph selections, `520` px default width matched across **Font**, **Paragraph**, and **Bullets and Numbering** dialogs, and a custom right-aligned `_button_row` (`92` px Cancel/OK buttons) inside `_content` so the right edge of **OK** aligns flush with the right-hand controls across both Raspberry Pi OS and Debian.
+
 
 ## To Do
 

@@ -62,7 +62,7 @@
 #                      decrease the indentation of a paragraph - MT
 #  17 Dec 26         - Fixed document workspace so it is resized  correctly
 #                      when the page size is changed - MT
-#                    - Added page setup to the menu and use a single dialog
+#             (0030) - Added page setup to the menu and use a single dialog
 #                      box for numbered lists and bullet points - MT
 #                    - Fixed double-deletion bug when typing over an active
 #                      text selection - MT
@@ -70,18 +70,19 @@
 #                      buttons and keyboard short cuts - MT
 #                    - Attempt to pass thru any unrecognized RTF tags - MT
 #              0.7   - Added spell checking using GTK spell - MT
-#  18 Dec 26  (0035) - Added support for strikethrough and hidden text - MT
+#  18 Dec 26         - Added support for strikethrough and hidden text - MT
 #                    - Added Paste Unformatted option - MT
 #                    - Preserves meta data tags when saving - MT
 #                    - Remembers paragraph indentation when starting a  new
 #                      paragraph - MT
 #                    - Preserve formatting when spell checking - MT
-#                    - Added  labels to toolbar buttons so when the toolbar
+#             (0040) - Added  labels to toolbar buttons so when the toolbar
 #                      overflows the labels are displayed instead - MT
 #  19 Dec 26   0.8   - Clear meta data when creating a new document - MT
 #                    - Don't spellcheck words with numbers, superscripts or
 #                      unicode characters (this will crash GTK spell!) - MT
 #                    - Added support for line spacing - MT
+#                    - Tidied up paragraph dialog box - MT
 #
 #
 #  To Do:            -
@@ -3650,7 +3651,7 @@ class _document_window(Gtk.Window):
     _paragraph_item = self._model.paragraphs[_start_pos[0]]
 
     _dialog = Gtk.Dialog(title="Bullets and Numbering", parent=self, flags=Gtk.DialogFlags.MODAL)
-    _dialog.set_default_size(520, -1)  # Match dialog width across Font, Paragraph, and List dialogs.
+    # _dialog.set_default_size(520, -1)  # Match dialog width across Font, Paragraph, and List dialogs.
     _dialog.add_buttons(Gtk.STOCK_CANCEL, Gtk.ResponseType.CANCEL, Gtk.STOCK_OK, Gtk.ResponseType.OK)
     _dialog.set_default_response(Gtk.ResponseType.OK)
     _content = _dialog.get_content_area()
@@ -3847,16 +3848,31 @@ class _document_window(Gtk.Window):
     return _result
 
   def _on_paragraph_dialog(self, _widget):
-    # Display the Paragraph formatting dialog with Alignment horizontally aligned to Line spacing.
+    # Display the Paragraph formatting dialog with custom right-aligned Cancel and OK buttons.
     (_start_para, _start_offset), (_end_para, _end_offset) = self._get_model_selection()  # Fetch selection bounds.
     _first_para = self._model.paragraphs[_start_para]  # Read initial values from first selected paragraph.
-
     _dialog = Gtk.Dialog(title="Paragraph", parent=self, flags=Gtk.DialogFlags.MODAL)  # Create modal dialog.
     _dialog.set_default_size(520, -1)  # Match dialog width across Font, Paragraph, and List dialogs.
     _dialog.add_buttons(Gtk.STOCK_CANCEL, Gtk.ResponseType.CANCEL, Gtk.STOCK_OK, Gtk.ResponseType.OK)
     _dialog.set_default_response(Gtk.ResponseType.OK)  # Bind Enter key to confirm dialog changes.
+
+    _cancel_button = _dialog.get_widget_for_response(Gtk.ResponseType.CANCEL)  # Retrieve generated Cancel button.
+    _ok_button = _dialog.get_widget_for_response(Gtk.ResponseType.OK)  # Retrieve generated OK button.
+    _action_area = _dialog.get_action_area()  # Fetch standard dialog action area container.
+    _action_area.remove(_cancel_button)  # Detach Cancel from theme-padded action area.
+    _action_area.remove(_ok_button)  # Detach OK from theme-padded action area.
+    _action_area.set_no_show_all(True)  # Prevent empty action area from adding bottom padding.
+    _action_area.hide()
+
+    _button_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)  # Build custom right-aligned button row.
+    _button_row.set_halign(Gtk.Align.END)  # Align right edge of OK flush with right-hand controls.
+    _cancel_button.set_size_request(92, -1)  # Give Cancel and OK identical 92-pixel widths.
+    _ok_button.set_size_request(92, -1)
+    _button_row.pack_start(_cancel_button, False, False, 0)
+    _button_row.pack_start(_ok_button, False, False, 0)
+
     _content = _dialog.get_content_area()
-    _content.set_spacing(8)
+    _content.set_spacing(24)  # Separate formatting grid from bottom button row.
     _content.set_margin_top(10)
     _content.set_margin_bottom(10)
     _content.set_margin_start(12)
@@ -3865,20 +3881,24 @@ class _document_window(Gtk.Window):
     _grid = Gtk.Grid()  # Use a single 4-row grid so Alignment and Line spacing sit on the exact same row.
     _grid.set_row_spacing(6)
     _grid.set_column_spacing(10)
-    _content.pack_start(_grid, False, False, 0)
+    _grid.set_hexpand(True)
+    _content.pack_start(_grid, True, False, 0)
 
     _indent_hdr = Gtk.Label(xalign=0.0)
     _indent_hdr.set_markup("<b>Indentation (inches)</b>")  # Left column section heading.
     _spacing_hdr = Gtk.Label(xalign=0.0)
     _spacing_hdr.set_markup("<b>Spacing (points)</b>")  # Right column section heading.
-    _spacing_hdr.set_margin_start(16)  # Add visual separation between left and right columns.
-    _grid.attach(_indent_hdr, 0, 0, 2, 1)
-    _grid.attach(_spacing_hdr, 2, 0, 2, 1)
 
-    _has_list = any(
-      self._model.paragraphs[_idx].list_style != "none" for _idx in range(_start_para, _end_para + 1)
-    )  # Allow -0.25 in left indent when selection contains a list item.
+    _grid.attach(_indent_hdr, 0, 0, 2, 1)
+    _grid.attach(_spacing_hdr, 3, 0, 2, 1)
+
+    _col_spacer = Gtk.Box()  # Flexible horizontal spacer pushing Spacing controls above Cancel/OK buttons.
+    _col_spacer.set_hexpand(True)
+    _grid.attach(_col_spacer, 2, 0, 1, 4)
+
+    _has_list = any(self._model.paragraphs[_idx].list_style != "none" for _idx in range(_start_para, _end_para + 1))  # Allow -0.25 in left indent when selection contains a list item.
     _min_left_in = -0.25 if _has_list else 0.0  # Clamp minimum left indent in inches.
+
     _init_left_in = round(float(_first_para.left_indent) / 1440.0, 2)  # Convert initial left indent to inches.
     _left_adj = Gtk.Adjustment(value=_init_left_in, lower=_min_left_in, upper=5.0, step_increment=0.05, page_increment=0.25)
     _left_spin = Gtk.SpinButton(adjustment=_left_adj, climb_rate=0.05, digits=2)  # Create left indent spinner.
@@ -3902,6 +3922,10 @@ class _document_window(Gtk.Window):
     _left_label = Gtk.Label(label="Left:", xalign=0.0)
     _first_label = Gtk.Label(label="First line:", xalign=0.0)
     _align_label = Gtk.Label(label="Alignment:", xalign=0.0)
+    _left_label.set_size_request(108, -1)  # Fix left-column label width to 108 pixels.
+    _first_label.set_size_request(108, -1)
+    _align_label.set_size_request(108, -1)
+
     _grid.attach(_left_label, 0, 1, 1, 1)
     _grid.attach(_left_spin, 1, 1, 1, 1)
     _grid.attach(_first_label, 0, 2, 1, 1)
@@ -3925,6 +3949,7 @@ class _document_window(Gtk.Window):
     if format(_init_line_sp, "d") not in ("240", "276", "360", "480"):
       _line_items.append((format(_init_line_sp, "d"), format(round(_init_line_sp / 240.0, 2), "g") + "x"))
     _active_line_idx = 0
+
     for _idx, (_code, _label) in enumerate(_line_items):
       _line_combo.append(_code, _label)  # Populate line spacing dropdown option.
       if int(_code) == _init_line_sp:
@@ -3932,23 +3957,27 @@ class _document_window(Gtk.Window):
     _line_combo.set_active(_active_line_idx)
 
     _before_label = Gtk.Label(label="Before:", xalign=0.0)
-    _before_label.set_margin_start(16)  # Separate right column visually from left column controls.
     _after_label = Gtk.Label(label="After:", xalign=0.0)
-    _after_label.set_margin_start(16)
     _line_label = Gtk.Label(label="Line spacing:", xalign=0.0)
-    _line_label.set_margin_start(16)
-    _grid.attach(_before_label, 2, 1, 1, 1)
-    _grid.attach(_before_spin, 3, 1, 1, 1)
-    _grid.attach(_after_label, 2, 2, 1, 1)
-    _grid.attach(_after_spin, 3, 2, 1, 1)
-    _grid.attach(_line_label, 2, 3, 1, 1)
-    _grid.attach(_line_combo, 3, 3, 1, 1)
+    _before_label.set_size_request(108, -1)  # Fix right-column label width to 108 pixels.
+    _after_label.set_size_request(108, -1)
+    _line_label.set_size_request(108, -1)
 
-    _ctrl_group = Gtk.SizeGroup(mode=Gtk.SizeGroupMode.HORIZONTAL)  # Give all spin buttons and dropdowns equal width.
+    _grid.attach(_before_label, 3, 1, 1, 1)
+    _grid.attach(_before_spin, 4, 1, 1, 1)
+    _grid.attach(_after_label, 3, 2, 1, 1)
+    _grid.attach(_after_spin, 4, 2, 1, 1)
+    _grid.attach(_line_label, 3, 3, 1, 1)
+    _grid.attach(_line_combo, 4, 3, 1, 1)
+
+    _ctrl_group = Gtk.SizeGroup(mode=Gtk.SizeGroupMode.HORIZONTAL)  # Give all spin buttons and drop downs equal width.
     for _ctrl in (_left_spin, _first_spin, _align_combo, _before_spin, _after_spin, _line_combo):
       _ctrl_group.add_widget(_ctrl)
 
+    _content.pack_start(_button_row, False, False, 0)  # Place custom button row below formatting controls.
     _dialog.show_all()
+    _ok_button.grab_default()  # Ensure OK remains the default Enter-key target after re-packing.
+
     if _dialog.run() == Gtk.ResponseType.OK:
       _new_left_in = round(_left_spin.get_value(), 2)  # Read rounded left indent value from spinner.
       _new_first_in = round(_first_spin.get_value(), 2)  # Read rounded first-line indent value from spinner.
@@ -3972,6 +4001,7 @@ class _document_window(Gtk.Window):
           _space_before=_apply_before, _space_after=_apply_after, _line_spacing=_apply_line
         )  # Apply only modified paragraph attributes across selection.
         self._sync_view_from_model((_end_para, _end_offset), (_start_para, _start_offset))  # Re-render updated view.
+
     _dialog.destroy()
     _result = None
     return _result
