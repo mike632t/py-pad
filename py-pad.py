@@ -76,6 +76,8 @@
 #                    - Remembers paragraph indentation when starting a  new
 #                      paragraph - MT
 #                    - Preserve formatting when spell checking - MT
+#                    - Added  labels to toolbar buttons so when the toolbar
+#                      overflows the labels are displayed instead - MT
 #
 #
 #  To Do:            -
@@ -87,7 +89,7 @@ import re
 import gi
 
 NAME = "py-pad"
-VERSION = "0.7.0039"
+VERSION = "0.7.0040"
 DATE = "17 Dec 26"
 AUTHOR = "MT"
 
@@ -1093,9 +1095,8 @@ class _document_window(Gtk.Window):
       elif _resp != Gtk.ResponseType.NO:
         _result = False
     return _result
-
   def _create_format_toolbar(self):
-    # Build the formatting toolbar (font, size, bullet | bold, italic, underscore, colour | indent | left, centre, right, justify).
+    # Build the formatting toolbar (font, size, bullet | bold, italic, underscore | indent | left, centre, right, justify | highlight, colour).
     _toolbar = Gtk.Toolbar()
     _toolbar.set_style(Gtk.ToolbarStyle.ICONS)
     # _toolbar.set_icon_size(Gtk.IconSize.LARGE_TOOLBAR)  # Commented out to use default size set in theme
@@ -1118,6 +1119,7 @@ class _document_window(Gtk.Window):
     _tool_item_font.add(self._font_combo)
     _toolbar.insert(_tool_item_font, -1)
 
+    # Padding
     _spacer_font = Gtk.SeparatorToolItem()
     _spacer_font.set_draw(False)
     _spacer_font.set_size_request(10, -1)  # Force 10px gap between font family and size dropdowns.
@@ -1138,6 +1140,7 @@ class _document_window(Gtk.Window):
     _tool_item_size.add(self._size_combo)
     _toolbar.insert(_tool_item_size, -1)
 
+    # Padding
     _spacer_font = Gtk.SeparatorToolItem()
     _spacer_font.set_draw(False)
     _spacer_font.set_size_request(10, -1)  # Force 10px gap between font family and size dropdowns.
@@ -1151,60 +1154,29 @@ class _document_window(Gtk.Window):
     _tool_item_list.add(self._list_combo)
     _toolbar.insert(_tool_item_list, -1)
 
-#     _list_store = Gtk.ListStore(str, GdkPixbuf.Pixbuf)
-#     for _code in ["none", "bullet", "dec", "lcltr", "ucltr", "lcrm", "ucrm"]:
-#       _list_store.append([_code, self._make_list_icon(_code)])
-#     self._list_combo = Gtk.ComboBox.new_with_model(_list_store)
-#     self._list_combo.set_size_request(56, -1)  # Lock width so hover CSS cannot shrink it.
-#     _pixbuf_renderer = Gtk.CellRendererPixbuf()
-#     self._list_combo.pack_start(_pixbuf_renderer, False)
-#     self._list_combo.add_attribute(_pixbuf_renderer, "pixbuf", 1)
-#     self._list_combo.set_active(0)
-#     self._list_combo.set_tooltip_text("List Style")
-#     self._list_combo.connect("changed", self._on_list_combo_changed)
-#     _tool_item_list = Gtk.ToolItem()
-#     _tool_item_list.add(self._list_combo)
-#     _toolbar.insert(_tool_item_list, -1)
-
-#     _spacer_font = Gtk.SeparatorToolItem()
-#     _spacer_font.set_draw(False)
-#     _spacer_font.set_size_request(5, -1)  # Force 5px gap.
-#     _toolbar.insert(_spacer_font, -1)
-
-#     _toolbar.insert(Gtk.SeparatorToolItem(), -1)  # Visible vertical bar.
-
-#     _spacer_font = Gtk.SeparatorToolItem()
-#     _spacer_font.set_draw(False)
-#     _spacer_font.set_size_request(5, -1)  # Force 5px gap.
-#     _toolbar.insert(_spacer_font, -1)
-
-    # Bold, italic, underline, and colour toggle/action buttons.
+    # Bold, italic, and underline toggle buttons.
     self._button_bold = Gtk.ToggleToolButton()
     self._button_bold.set_icon_name("format-text-bold")
+    self._button_bold.set_label("Bold")
     self._button_bold.set_tooltip_text("Bold")
     self._button_bold.connect("toggled", lambda _widget: self._toggle_char_attr("bold", _widget.get_active()))
     _toolbar.insert(self._button_bold, -1)
 
     self._button_italic = Gtk.ToggleToolButton()
     self._button_italic.set_icon_name("format-text-italic")
+    self._button_italic.set_label("Italic")
     self._button_italic.set_tooltip_text("Italic")
     self._button_italic.connect("toggled", lambda _widget: self._toggle_char_attr("italic", _widget.get_active()))
     _toolbar.insert(self._button_italic, -1)
 
     self._button_underline = Gtk.ToggleToolButton()
     self._button_underline.set_icon_name("format-text-underline")
+    self._button_underline.set_label("Underline")
     self._button_underline.set_tooltip_text("Underline")
     self._button_underline.connect("toggled", lambda _widget: self._toggle_char_attr("underline", _widget.get_active()))
     _toolbar.insert(self._button_underline, -1)
 
-    self._current_rgba = Gdk.RGBA()
-    self._current_rgba.red, self._current_rgba.green, self._current_rgba.blue, self._current_rgba.alpha = (0.0, 0.0, 0.0, 1.0)
-    self._button_color = Gtk.ToolButton()
-    self._button_color.set_icon_name("gtk-select-color")
-    self._button_color.set_tooltip_text("Colour")
-    self._button_color.connect("clicked", self._on_color_button_clicked)
-    _toolbar.insert(self._button_color, -1)
-
+    # Seperator with padding
     _spacer_indent_before = Gtk.SeparatorToolItem()
     _spacer_indent_before.set_draw(False)
     _spacer_indent_before.set_size_request(5, -1)  # Force 5px gap.
@@ -1220,16 +1192,19 @@ class _document_window(Gtk.Window):
     # Decrease and increase paragraph indentation buttons (720 twips / 0.5 inch step).
     self._button_indent_less = Gtk.ToolButton()
     self._button_indent_less.set_icon_name("format-indent-less")
+    self._button_indent_less.set_label("Decrease Indent")
     self._button_indent_less.set_tooltip_text("Decrease Indent")
     self._button_indent_less.connect("clicked", lambda _widget: self._step_paragraph_indent(-720))
     _toolbar.insert(self._button_indent_less, -1)
 
     self._button_indent_more = Gtk.ToolButton()
     self._button_indent_more.set_icon_name("format-indent-more")
+    self._button_indent_more.set_label("Increase Indent")
     self._button_indent_more.set_tooltip_text("Increase Indent")
     self._button_indent_more.connect("clicked", lambda _widget: self._step_paragraph_indent(720))
     _toolbar.insert(self._button_indent_more, -1)
 
+    # Seperator with padding
     _spacer_font = Gtk.SeparatorToolItem()
     _spacer_font.set_draw(False)
     _spacer_font.set_size_request(5, -1)  # Force 5px gap.
@@ -1256,11 +1231,49 @@ class _document_window(Gtk.Window):
       if _group is None:
         _group = _radio_button
       _radio_button.set_icon_name(_icon)
+      _radio_button.set_label(_tip)
       _radio_button.set_tooltip_text(_tip)
       # Bind _align via default argument so each lambda captures its own alignment keyword.
       _radio_button.connect("toggled", lambda _widget, _align_code=_align: self._on_align_toggled(_widget, _align_code))
       self._align_buttons[_align] = _radio_button
       _toolbar.insert(_radio_button, -1)
+
+    # Seperator with padding
+    _spacer_color_before = Gtk.SeparatorToolItem()
+    _spacer_color_before.set_draw(False)
+    _spacer_color_before.set_size_request(5, -1)  # Force 5px gap.
+    _toolbar.insert(_spacer_color_before, -1)
+
+    _toolbar.insert(Gtk.SeparatorToolItem(), -1)  # Visible vertical bar.
+
+    _spacer_color_after = Gtk.SeparatorToolItem()
+    _spacer_color_after.set_draw(False)
+    _spacer_color_after.set_size_request(5, -1)  # Force 5px gap.
+    _toolbar.insert(_spacer_color_after, -1)
+
+    # Text highlight / background colour button placed to the left of text colour (unwired).
+    _icon_theme = Gtk.IconTheme.get_default()
+    if _icon_theme.has_icon("format-color-fill"):
+      _highlight_icon = "format-color-fill"
+    elif _icon_theme.has_icon("format-fill-color"):
+      _highlight_icon = "format-fill-color"
+    else:
+      _highlight_icon = "gtk-select-color"
+    self._button_highlight = Gtk.ToolButton()
+    self._button_highlight.set_icon_name(_highlight_icon)
+    self._button_highlight.set_label("Highlight Colour")
+    self._button_highlight.set_tooltip_text("Highlight Colour")
+    _toolbar.insert(self._button_highlight, -1)
+
+    # Text colour chooser button placed at the end of the formatting toolbar.
+    self._current_rgba = Gdk.RGBA()
+    self._current_rgba.red, self._current_rgba.green, self._current_rgba.blue, self._current_rgba.alpha = (0.0, 0.0, 0.0, 1.0)
+    self._button_color = Gtk.ToolButton()
+    self._button_color.set_icon_name("gtk-select-color")
+    self._button_color.set_label("Colour")
+    self._button_color.set_tooltip_text("Colour")
+    self._button_color.connect("clicked", self._on_color_button_clicked)
+    _toolbar.insert(self._button_color, -1)
 
     _result = _toolbar
     return _result
@@ -1443,6 +1456,7 @@ class _document_window(Gtk.Window):
     _toolbar = Gtk.Toolbar()
     _toolbar.set_style(Gtk.ToolbarStyle.ICONS)
 
+    # Resolve the active theme's toolbar pixel size for scaling custom icons consistently.
     _icon_size = _toolbar.get_icon_size()
     if not isinstance(_icon_size, Gtk.IconSize) or _icon_size == Gtk.IconSize.INVALID:
       _icon_size = Gtk.IconSize.LARGE_TOOLBAR
@@ -1452,6 +1466,7 @@ class _document_window(Gtk.Window):
     else:
       self._toolbar_pixel_size = 24
 
+    # Populate primary action buttons with labels so narrow-window overflow menus stay readable.
     for _icon, _tip, _callback in [
       ("document-new", "New", self._on_new),
       ("document-open", "Open", self._on_open),
@@ -1470,30 +1485,33 @@ class _document_window(Gtk.Window):
       if _icon is None:
         _spacer_item = Gtk.SeparatorToolItem()
         _spacer_item.set_draw(False)
-        _spacer_item.set_size_request(5, -1)
+        _spacer_item.set_size_request(5, -1)  # Force 5px gap before vertical bar.
         _toolbar.insert(_spacer_item, -1)
 
-        _toolbar.insert(Gtk.SeparatorToolItem(), -1)
+        _toolbar.insert(Gtk.SeparatorToolItem(), -1)  # Visible vertical separator bar.
 
         _spacer_item = Gtk.SeparatorToolItem()
         _spacer_item.set_draw(False)
-        _spacer_item.set_size_request(5, -1)
+        _spacer_item.set_size_request(5, -1)  # Force 5px gap after vertical bar.
         _toolbar.insert(_spacer_item, -1)
       else:
         _button = Gtk.ToolButton()
         _button.set_icon_name(_icon)
+        _button.set_label(_tip)  # Provide label for Gtk.Toolbar overflow popup menu.
         _button.set_tooltip_text(_tip)
         _button.connect("clicked", _callback)
         if _icon == "edit-undo":
-          self._button_undo = _button
+          self._button_undo = _button  # Keep reference to toggle sensitivity when undo stack changes.
           _button.set_sensitive(False)
         elif _icon == "edit-redo":
-          self._button_redo = _button
+          self._button_redo = _button  # Keep reference to toggle sensitivity when redo stack changes.
           _button.set_sensitive(False)
         _toolbar.insert(_button, -1)
 
     _result = _toolbar
     return _result
+
+
   def _deserialize_rtf(self, _rtf_text):
     # Parse basic RTF text, font/colour tables, lists, indentation, and formatting into the document model.
     if isinstance(_rtf_text, bytes):

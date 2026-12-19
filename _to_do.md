@@ -3,7 +3,7 @@
 
 Before writing any code, please:
 - **Review the attached files and confirm you have loaded all coding conventions and workflow rules:** step-by-step delivery, one routine at a time labelled **New** or **Replacement**, base 6-space margin with 2-space nesting, `_leading_underscore` full descriptive variable names, single-entry/single-exit `_result`, structured loops without `break`/`continue`, explanatory prose comments, and Python 2.7/3 compatibility.
-- **Analyse the existing source code for real edge cases, GTK3 signal/lifecycle interactions, and RTF/print implications** before proposing changes—report only issues verified in the attached source, citing the exact routine name and line number for each.
+- **Analyse the existing source code for **real** edge cases, GTK3 signal/lifecycle interactions, and RTF/print implications** before proposing changes—report only issues verified in the attached source, citing the exact routine name and line number for each.
 - **Identify integration edge cases for the planned feature** across the existing architecture (document model cloning/undo-redo, `_tag_cache` and view rebuilds, toolbar/shortcut synchronization, copy/paste serialization, RTF round-trip parsing, and 72-DPI print layout).
 
 Shall we start with the next steps on the to do list (or let me know if you spot any edge cases in the current code first)?
@@ -15,6 +15,7 @@ Shall we start with the next steps on the to do list (or let me know if you spot
 - **Python 2.7 & Python 3 compatible** (`# -*- coding: utf-8 -*-`, `_unichr` / `_unicode`).
 - **Local variables** prefixed with `_` using full descriptive names; single-exit functions/methods (`_result = ...; return _result`).
 - **Layout & Geometry Rules:** All measurements use **twips** (`96 DPI px = twips * 96 / 1440`, `72 DPI pt = twips / 20`, default tab = `720 twips`, list marker = `360 twips`, list text = `720 twips`). In `Gtk.TextView`, `tag.left_margin` replaces `textview.left_margin` (always include `_left_margin_px`) and line-1 `tabs` are relative to `left_margin + indent`. In `_on_print`, render list markers and body text as separate `Pango.Layout` entries (`indent = 0` on body) so tab stops stay positive. State exact px/pt equations before editing layout code.
+- **GTK3 Layout & Signal Architecture:** Uses `_page_text_view(Gtk.TextView)` overriding `do_get_preferred_width()` inside `self._page_box` (`Gtk.Box`) plus a deferred `GLib.idle_add` resize pass in `_sync_view_from_model` so paper-size changes re-wrap text and update `Gtk.ScrolledWindow` vertical scroll bounds; `Gtk.TextBuffer` `"insert-text"` and `"delete-range"` stop native emission and rebuild via `_schedule_view_sync` (with `"delete-range"` already deleting active selections during overwrite typing).
 - **Style Guide** Ask for style guide document if not provided.
 - **Review the attached files and confirm you have loaded all coding conventions and workflow rules:** step-by-step delivery, one routine at a time labeled **New** or **Replacement**, base 6-space margin with 2-space nesting, `_leading_underscore` full descriptive variable names, single-entry/single-exit `_result`, structured loops without `break`/`continue`, explanatory prose comments, and Python 2.7/3 compatibility.
 
@@ -114,15 +115,25 @@ Shall we start with the next steps on the to do list (or let me know if you spot
 - Bug Fix:
   - [X] Refresh Gtk.TextView line layout at the end of _sync_view_from_model so pressing Enter on an indented paragraph positions the cursor at the inherited indent immediately.
 
-• Bug Fix:
-  • [X] Preserve character formatting (such as strikethrough) during compound user-action replacements (e.g. GtkSpell spelling corrections) by capturing the deleted span's style in _on_buffer_delete_range and clearing it on _on_buffer_end_user_action.
+- Bug Fix:
+  - [X] Preserve character formatting (such as strikethrough) during compound user-action replacements (e.g. GtkSpell spelling corrections) by capturing the deleted span's style in _on_buffer_delete_range and clearing it on _on_buffer_end_user_action.
+
+- Toolbar Layout & Overflow Labels:
+  - [X] Move the Text Colour button to the final position on the formatting toolbar and place an unwired Text Highlight / Background Colour button (format-color-fill / format-fill-color) immediately to its left.
+  - [X] Add .set_label(...) to buttons on both the standard and formatting toolbars so narrow-window overflow menus display readable text labels.
+
 
 ## Session Handoff Notes
-* **GTK3 Layout & Signal Architecture:** Uses `_page_text_view(Gtk.TextView)` overriding `do_get_preferred_width()` inside `self._page_box` (`Gtk.Box`) plus a deferred `GLib.idle_add` resize pass in `_sync_view_from_model` so paper-size changes re-wrap text and update `Gtk.ScrolledWindow` vertical scroll bounds; `Gtk.TextBuffer` `"insert-text"` and `"delete-range"` stop native emission and rebuild via `_schedule_view_sync` (with `"delete-range"` already deleting active selections during overwrite typing).
-* **Runtime & Next Priority:** Running on Linux GTK3 (Python 2.7/3 compatible); attach the latest `py-pad.py` and specify the next `To Do:` feature to implement (e.g., **Zoom**, **Custom tab stops**, **Status bar**, or **Code refactoring**).
+* **Runtime & Next Priority:** Attach the latest `py-pad.py` and specify the next `To Do:` feature to implement (e.g., **Zoom**, **Custom tab stops**, **Status bar**, or **Code refactoring**).
 
 
 ## To Do
+
+- **Finish Text Highlighting:**
+  - [ ] Add bg_rgba attribute to _text_run (__init__, _clone, _same_style, _style_tuple) and update _document_model (_style_at, _apply_char_style, _insert_text) so highlight colours are sampled, applied, and preserved across typing and internal copy/paste.
+  - [ ] Convert self._button_highlight to a Gtk.MenuToolButton split dropdown (one-click quick-apply active highlight colour, preset colour swatch menu, **None / Clear Highlight**, and **Custom Colour...** opening Gtk.ColorChooserDialog with a **Clear Highlight** button) and apply Pango background_rgba tags in _sync_view_from_model (keeping list markers unhighlighted).
+  - [ ] Support \highlightN / \cbN (and \highlight0 / \cb0 / \plain resets) in \colortbl during RTF serialization and deserialization.
+  - [ ] Render run highlight background colours during Print and Print Preview (_on_print / _on_draw_page).
 
 - **Tabs Tabs tops and a Tab bar:**
   - [ ] Tab stops
