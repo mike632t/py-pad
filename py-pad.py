@@ -83,6 +83,8 @@
 #                      unicode characters (this will crash GTK spell!) - MT
 #                    - Added support for line spacing - MT
 #                    - Tidied up paragraph dialog box - MT
+#                    - Fix cursor scroll offset to use document margin - MT
+#              0.9   - Added limited support for tab stops - MT
 #
 #
 #  To Do:            -
@@ -94,7 +96,7 @@ import re
 import gi
 
 NAME = "py-pad"
-VERSION = "0.8.0043"
+VERSION = "0.9.0046"
 DATE = "19 Dec 26"
 AUTHOR = "MT"
 
@@ -210,8 +212,9 @@ class _paragraph(object):
   def __init__(self, _align="left", _list_style="none", _list_start=1, _runs=None,
                _left_indent=0, _first_indent=0, _extra_rtf="",
                _space_before=0, _space_after=0, _line_spacing=240,
-               _right_indent=0, _page_break_before=False, _keep=False, _keep_next=False):
-    # Initialize paragraph alignment, list metadata, runs, indentation, spacing, pagination, and preserved RTF tags.
+               _right_indent=0, _page_break_before=False, _keep=False, _keep_next=False,
+               _tab_stops=None):
+    # Initialize paragraph alignment, list metadata, runs, indentation, spacing, pagination, tab stops, and preserved RTF tags.
     self.align = _align  # Justification mode: "left", "center", "right", or "justify".
     self.list_style = _list_style  # List type: "none", "bullet", "dec", "lcltr", "ucltr", "lcrm", or "ucrm".
     self.list_start = int(_list_start)  # Starting sequence number for ordered list blocks.
@@ -226,8 +229,21 @@ class _paragraph(object):
     self.page_break_before = bool(_page_break_before)  # Force paragraph onto a new page when True (\pagebb).
     self.keep = bool(_keep)  # Keep all lines of this paragraph together on one page when True (\keep).
     self.keep_next = bool(_keep_next)  # Keep this paragraph with the following paragraph when True (\keepn).
+    _normalized_tabs = []
+    if _tab_stops:
+      for _entry in _tab_stops:
+        if isinstance(_entry, (tuple, list)):
+          _pos_twips = max(0, int(_entry[0]))
+          _tab_align = _entry[1] if len(_entry) > 1 and _entry[1] in ("left", "center", "right", "decimal") else "left"
+        else:
+          _pos_twips = max(0, int(_entry))
+          _tab_align = "left"
+        _normalized_tabs.append((_pos_twips, _tab_align))
+      _normalized_tabs.sort(key=lambda _item: _item[0])
+    self.tab_stops = _normalized_tabs  # Ordered list of (position_twips, align) custom tab stops.
     self.extra_rtf = _extra_rtf if _extra_rtf is not None else ""  # Preserved unknown paragraph-level RTF control words.
-    return
+    _result = None
+    return _result
 
   def _plain_text(self):
     # Return the concatenated plain text of all runs in this paragraph (excluding list markers).
@@ -286,20 +302,22 @@ class _document_model(object):
     self._redo_stack = []
     self._last_undo_key = None
 
-  def _clone_paragraphs(self):
-    # Return a deep copy of self.paragraphs and all contained _text_run objects.
-    _copies = []
-    for _para in self.paragraphs:
-      _run_copies = [_run._clone() for _run in _para.runs]
-      _copies.append(
+  def _clone_paragraphs(self, _paragraphs=None):
+    # Return a deep copy of _paragraphs (defaulting to self.paragraphs) and all contained _text_run objects.
+    _source = _paragraphs if _paragraphs is not None else self.paragraphs
+    _cloned_list = []
+    for _para in _source:
+      _cloned_runs = [_run._clone() for _run in _para.runs]
+      _cloned_list.append(
         _paragraph(
-          _para.align, _para.list_style, _para.list_start, _run_copies,
+          _para.align, _para.list_style, _para.list_start, _cloned_runs,
           _para.left_indent, _para.first_indent, _para.extra_rtf,
           _para.space_before, _para.space_after, _para.line_spacing,
-          _para.right_indent, _para.page_break_before, _para.keep, _para.keep_next
+          _para.right_indent, _para.page_break_before, _para.keep, _para.keep_next,
+          list(_para.tab_stops)
         )
       )
-    _result = _copies
+    _result = _cloned_list
     return _result
 
   def _push_undo(self, _cursor_pos=(0, 0), _coalesce_key=None):
@@ -532,8 +550,9 @@ class _document_model(object):
             _para.align, _para.list_style, 1, _right_runs,
             _para.left_indent, _para.first_indent, _para.extra_rtf,
             _para.space_before, _para.space_after, _para.line_spacing,
-            _para.right_indent, False, _para.keep, _para.keep_next
-          )  # Inherit paragraph geometry and spacing on Enter (resetting page_break_before on new line).
+            _para.right_indent, False, _para.keep, _para.keep_next,
+            list(_para.tab_stops)
+          )  # Inherit paragraph geometry, spacing, and tab stops on Enter (resetting page_break_before).
           _new_para._normalize()  # Merge adjacent runs on new paragraph.
           self.paragraphs.insert(_current_para + 1, _new_para)  # Insert new paragraph immediately below current one.
           _current_para += 1  # Move active paragraph index to new paragraph.
@@ -627,10 +646,23 @@ class _document_model(object):
                             _left_indent=None, _first_indent=None,
                             _space_before=None, _space_after=None,
                             _line_spacing=None, _right_indent=None,
-                            _page_break_before=None, _keep=None, _keep_next=None):
-    # Apply alignment, list properties, indentation, spacing, or pagination flags across a paragraph range.
+                            _page_break_before=None, _keep=None, _keep_next=None,
+                            _tab_stops=None):
+    # Apply alignment, list properties, indentation, spacing, pagination flags, or tab stops across a paragraph range.
     if _start_para > _end_para:
       _start_para, _end_para = _end_para, _start_para
+    _normalized_tabs = None
+    if _tab_stops is not None:
+      _normalized_tabs = []
+      for _entry in _tab_stops:
+        if isinstance(_entry, (tuple, list)):
+          _pos_twips = max(0, int(_entry[0]))
+          _tab_align = _entry[1] if len(_entry) > 1 and _entry[1] in ("left", "center", "right", "decimal") else "left"
+        else:
+          _pos_twips = max(0, int(_entry))
+          _tab_align = "left"
+        _normalized_tabs.append((_pos_twips, _tab_align))
+      _normalized_tabs.sort(key=lambda _item: _item[0])
     for _para_index in range(_start_para, _end_para + 1):
       if 0 <= _para_index < len(self.paragraphs):
         _para = self.paragraphs[_para_index]
@@ -673,10 +705,12 @@ class _document_model(object):
         if _keep_next is not None:
           # Store keep-with-next flag (\keepn).
           _para.keep_next = bool(_keep_next)
+        if _normalized_tabs is not None:
+          # Store sorted custom tab stops as (position_twips, align) tuples.
+          _para.tab_stops = list(_normalized_tabs)
     self.modified = True
     _result = None
     return _result
-
 
 class _page_text_view(Gtk.TextView):
   # Gtk.TextView subclass that enforces an exact sheet width so shrinking paper sizes re-wraps text.
@@ -726,7 +760,7 @@ class _document_window(Gtk.Window):
     self._accel_group = Gtk.AccelGroup()
     self.add_accel_group(self._accel_group)
 
-    # Top-level vertical container holding menubar, two toolbars, and scrolled page.
+    # Top-level vertical container holding menubar, two toolbars, ruler bar, and scrolled page.
     _vbox = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
     self.add(_vbox)
 
@@ -738,6 +772,22 @@ class _document_window(Gtk.Window):
 
     self._format_toolbar = self._create_format_toolbar()  # Build character/paragraph formatting toolbar.
     _vbox.pack_start(self._format_toolbar, False, False, 0)
+
+    # Interactive horizontal ruler and tab-stop bar placed directly below the formatting toolbar.
+    self._ruler_tab_align = "left"
+    self._ruler_drag = None
+    self._ruler_bar = Gtk.DrawingArea()
+    self._ruler_bar.set_size_request(-1, 26)
+    self._ruler_bar.add_events(
+      Gdk.EventMask.BUTTON_PRESS_MASK
+      | Gdk.EventMask.BUTTON_RELEASE_MASK
+      | Gdk.EventMask.POINTER_MOTION_MASK
+    )
+    self._ruler_bar.connect("draw", self._draw_ruler_bar)
+    self._ruler_bar.connect("button-press-event", self._on_ruler_press)
+    self._ruler_bar.connect("motion-notify-event", self._on_ruler_motion)
+    self._ruler_bar.connect("button-release-event", self._on_ruler_release)
+    _vbox.pack_start(self._ruler_bar, False, False, 0)
 
     # Bind Ctrl+B, Ctrl+I, and Ctrl+U directly to the formatting toggle buttons.
     for _accel, _toggle_button in [
@@ -780,6 +830,11 @@ class _document_window(Gtk.Window):
     self._scrolled.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
     self._scrolled.get_style_context().add_class("desk-backdrop")
     _vbox.pack_start(self._scrolled, True, True, 0)
+
+    # Keep the horizontal ruler aligned when scrolling horizontally or resizing the page box.
+    _hadjust = self._scrolled.get_hadjustment()
+    if _hadjust is not None:
+      _hadjust.connect("value-changed", lambda _adj: self._ruler_bar.queue_draw())
 
     # Center the fixed-width white paper sheet inside the grey desk backdrop.
     self._page_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL)
@@ -940,7 +995,7 @@ class _document_window(Gtk.Window):
     return _result
 
   def _apply_rtf_word(self, _word, _param, _state, _font_map, _color_map):
-    # Update active RTF parser state, page geometry, or emit breaks and characters.
+    # Update active RTF parser state, page geometry, tab stops, or emit breaks and characters.
     _val = int(_param) if _param is not None else None  # Parse optional integer parameter.
     if _word == "par":
       _state["in_header"] = False
@@ -957,9 +1012,10 @@ class _document_window(Gtk.Window):
           max(0, _state["left_indent"]), _state["first_indent"], "".join(_para_extra_parts),
           max(0, _state.get("space_before", 0)), max(0, _state.get("space_after", 0)),
           max(240, _state.get("line_spacing", 240)), max(0, _state.get("right_indent", 0)),
-          False, bool(_state.get("keep", False)), bool(_state.get("keep_next", False))
+          False, bool(_state.get("keep", False)), bool(_state.get("keep_next", False)),
+          list(_state.get("tab_stops", []))
         )
-      )  # Start a new paragraph inheriting active geometry, spacing, and keep flags (resetting \pagebb).
+      )  # Start a new paragraph inheriting active geometry, spacing, keep flags, and tab stops (resetting \pagebb).
     elif _word == "tab":
       _state["in_header"] = False
       self._append_rtf_char(u"\t", _state)  # Insert literal tab character.
@@ -985,6 +1041,8 @@ class _document_window(Gtk.Window):
       _state["page_break_before"] = False  # Reset page-break-before on \pard.
       _state["keep"] = False  # Reset keep-lines-together on \pard.
       _state["keep_next"] = False  # Reset keep-with-next on \pard.
+      _state["tab_stops"] = []  # Clear custom tab stops on \pard.
+      _state["next_tab_align"] = "left"  # Reset pending tab alignment modifier to left.
       _state["para_extra"] = {}
       _para = self._model.paragraphs[-1]
       _para.align = "left"
@@ -997,6 +1055,7 @@ class _document_window(Gtk.Window):
       _para.page_break_before = False  # Reset active paragraph page-break-before on \pard.
       _para.keep = False  # Reset active paragraph keep-lines-together on \pard.
       _para.keep_next = False  # Reset active paragraph keep-with-next on \pard.
+      _para.tab_stops = []  # Clear active paragraph custom tab stops on \pard.
     elif _word == "plain":
       _state["font"] = self._model.default_font  # Reset all character attributes to defaults.
       _state["size"] = self._model.default_size
@@ -1024,6 +1083,18 @@ class _document_window(Gtk.Window):
       _state["in_header"] = False
       _state["align"] = {"ql": "left", "qc": "center", "qr": "right", "qj": "justify"}[_word]  # Set paragraph alignment.
       self._model.paragraphs[-1].align = _state["align"]
+    elif _word in ("tqc", "tqr", "tqdec"):
+      _state["in_header"] = False
+      _state["next_tab_align"] = {"tqc": "center", "tqr": "right", "tqdec": "decimal"}[_word]  # Queue tab alignment for next \txN.
+    elif _word == "tx" and _val is not None:
+      _state["in_header"] = False
+      _tab_align = _state.get("next_tab_align", "left")  # Consume queued tab alignment modifier (defaulting to left).
+      _state["next_tab_align"] = "left"  # Reset pending tab alignment for subsequent \txN tags.
+      _stops = [(_p, _a) for (_p, _a) in _state.get("tab_stops", []) if _p != max(0, _val)]  # Replace duplicate position if present.
+      _stops.append((max(0, _val), _tab_align))  # Append (position_twips, align) tuple.
+      _stops.sort(key=lambda _item: _item[0])  # Keep tab stops sorted ascending by twip position.
+      _state["tab_stops"] = _stops  # Save updated tab stops in active parser state.
+      self._model.paragraphs[-1].tab_stops = list(_stops)  # Apply updated tab stops to active paragraph.
     elif _word == "li" and _val is not None:
       _state["in_header"] = False
       _state["left_indent"] = _val  # Set paragraph left indent in twips.
@@ -1098,8 +1169,8 @@ class _document_window(Gtk.Window):
       _state["size"] = max(1.0, _val / 2.0)  # Convert RTF half-points to point size.
     elif _word == "cf" and _val is not None:
       _state["rgba"] = _color_map.get(_val, None)  # Switch active foreground colour from \colortbl.
-    elif _word in ("widowctrl", "nowidowctrl", "tx"):
-      _para_extra = _state.setdefault("para_extra", {})  # Preserve remaining paragraph widow-control and tab flags.
+    elif _word in ("widowctrl", "nowidowctrl"):
+      _para_extra = _state.setdefault("para_extra", {})  # Preserve remaining paragraph widow-control flags.
       if _param == "0" and _word == "widowctrl":
         _para_extra.pop(_word, None)
       else:
@@ -1118,7 +1189,8 @@ class _document_window(Gtk.Window):
         _extra_tags.pop(_word, None)
       else:
         _extra_tags[_word] = _param
-    return
+    _result = None
+    return _result
 
   def _build_list_style_combo(self):
     # Build a Gtk.ComboBox storing list style codes in column 0 and display labels in column 1.
@@ -1159,6 +1231,44 @@ class _document_window(Gtk.Window):
 #     _combo.set_active(0)
 #     _result = _combo
 #     return _result
+
+  def _build_tabs(self, _para, _is_list, _dpi=96.0):
+    # Build a Pango.TabArray at _dpi combining custom paragraph tab stops with 0.5-inch default grid stops.
+    _units_per_twip = float(_dpi) / 1440.0
+    _default_tab = int(round(720.0 * _units_per_twip))
+    _half_tab = int(round(360.0 * _units_per_twip))
+    _align_map = {
+      "left": Pango.TabAlign.LEFT,
+      "center": getattr(Pango.TabAlign, "CENTER", Pango.TabAlign.LEFT),
+      "right": getattr(Pango.TabAlign, "RIGHT", Pango.TabAlign.LEFT),
+      "decimal": getattr(Pango.TabAlign, "DECIMAL", Pango.TabAlign.LEFT)
+    }
+
+    _stops = []
+    if _is_list:
+      _stops.append((Pango.TabAlign.LEFT, _half_tab))
+
+    _custom_stops = getattr(_para, "tab_stops", [])
+    _last_pos = _half_tab if _is_list else 0
+    for _pos_twips, _tab_align in _custom_stops:
+      _pos_units = max(0, int(round(float(_pos_twips) * _units_per_twip)))
+      if not _is_list or _pos_units > _half_tab:
+        _stops.append((_align_map.get(_tab_align, Pango.TabAlign.LEFT), _pos_units))
+        _last_pos = max(_last_pos, _pos_units)
+
+    # Pad with standard 0.5-inch default tab stops past the final custom stop.
+    _next_grid = ((_last_pos // _default_tab) + 1) * _default_tab
+    _pad_count = 0
+    while _pad_count < 16:
+      _stops.append((Pango.TabAlign.LEFT, _next_grid))
+      _next_grid += _default_tab
+      _pad_count += 1
+
+    _tab_array = Pango.TabArray.new(len(_stops), True)
+    for _idx, (_pango_align, _x_pos) in enumerate(_stops):
+      _tab_array.set_tab(_idx, _pango_align, _x_pos)
+    _result = _tab_array
+    return _tab_array
 
   def _confirm_discard(self):
     # Prompt the user to save, discard, or cancel when closing or
@@ -1420,7 +1530,7 @@ class _document_window(Gtk.Window):
       ("Page Set_up...", "document-page-setup", None, self._on_page_dialog),
       ("_Print...", "document-print", "<Control>p", self._on_print),
       (None, None, None, None),
-      ("E_xit", "application-exit", "<Control>q", self._on_quit)
+      ("_Quit", "application-exit", "<Control>q", self._on_quit)
     ]:
       if _label is None:
         _file_menu.append(Gtk.SeparatorMenuItem())
@@ -1498,7 +1608,7 @@ class _document_window(Gtk.Window):
         _search_menu.append(_menu_item)
     _menubar.append(_search_item)
 
-    # View menu: Toolbar, Format Bar (keep native CheckMenuItem checkmarks).
+    # View menu: Toolbar, Format Bar, Ruler (keep native CheckMenuItem checkmarks).
     _view_menu = Gtk.Menu()
     _view_item = Gtk.MenuItem.new_with_mnemonic("_View")
     _view_item.set_submenu(_view_menu)
@@ -1510,9 +1620,13 @@ class _document_window(Gtk.Window):
     _check_format_toolbar.set_active(True)
     _check_format_toolbar.connect("toggled", lambda _widget: self._format_toolbar.set_visible(_widget.get_active()))
     _view_menu.append(_check_format_toolbar)
+    _check_ruler = Gtk.CheckMenuItem.new_with_mnemonic("_Ruler")
+    _check_ruler.set_active(True)
+    _check_ruler.connect("toggled", lambda _widget: self._ruler_bar.set_visible(_widget.get_active()))
+    _view_menu.append(_check_ruler)
     _menubar.append(_view_item)
 
-    # Format menu: Font, Paragraph, Bullets and Numbering (reuse 16x16 list pixbuf).
+    # Format menu: Font, Paragraph, Tabs, Bullets and Numbering (reuse 16x16 list pixbuf).
     _format_menu = Gtk.Menu()
     _format_item = Gtk.MenuItem.new_with_mnemonic("F_ormat")
     _format_item.set_submenu(_format_menu)
@@ -1520,6 +1634,7 @@ class _document_window(Gtk.Window):
     for _label, _icon, _callback in [
       ("_Font...", "preferences-desktop-font", self._on_font_dialog),
       ("_Paragraph...", "format-justify-left", self._on_paragraph_dialog),
+      ("_Tabs...", "format-indent-more", self._on_tabs_dialog),
       ("_Bullets and Numbering...", _list_pix, self._on_list_dialog)
     ]:
       _menu_item = self._make_menu_item(_label, _icon, None)
@@ -1635,6 +1750,95 @@ class _document_window(Gtk.Window):
     _result = _toolbar
     return _result
 
+  def _draw_ruler_bar(self, _widget, _cairo_context):
+    # Draw the horizontal ruler with static Left-tab indicator, tick marks, and active Left tab stops.
+    _alloc = _widget.get_allocation()
+    _bar_width = float(_alloc.width)
+    _bar_height = float(_alloc.height)
+
+    # Paint ruler bar background matching the window chrome.
+    _cairo_context.set_source_rgb(0.92, 0.92, 0.92)
+    _cairo_context.rectangle(0.0, 0.0, _bar_width, _bar_height)
+    _cairo_context.fill()
+
+    _pixels_per_twip = 96.0 / 1440.0
+    _sheet_left, _sheet_width, _printable_start, _printable_end, _active_para = self._ruler_geometry(_widget)
+
+    _band_top = 4.0
+    _band_height = max(12.0, _bar_height - 8.0)
+    _band_bottom = _band_top + _band_height
+
+    # Shade left and right page margins light grey and printable area crisp white.
+    _cairo_context.set_source_rgb(0.82, 0.82, 0.82)
+    _cairo_context.rectangle(_sheet_left, _band_top, _sheet_width, _band_height)
+    _cairo_context.fill()
+    _cairo_context.set_source_rgb(1.0, 1.0, 1.0)
+    _cairo_context.rectangle(_printable_start, _band_top, _printable_end - _printable_start, _band_height)
+    _cairo_context.fill()
+
+    # Draw subtle border around the ruler band.
+    _cairo_context.set_source_rgb(0.60, 0.60, 0.60)
+    _cairo_context.set_line_width(1.0)
+    _cairo_context.rectangle(_sheet_left + 0.5, _band_top + 0.5, max(0.0, _sheet_width - 1.0), _band_height - 1.0)
+    _cairo_context.stroke()
+
+    # Draw 1/8-inch ticks and inch numerals measured from the left printable margin.
+    _cairo_context.select_font_face("Sans", cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_NORMAL)
+    _cairo_context.set_font_size(9.0)
+    _max_twips = int(max(0, self._model.paper_width - self._model.margin_left))
+    _tick_twips = 180
+    while _tick_twips <= _max_twips:
+      _tick_x = round(_printable_start + (float(_tick_twips) * _pixels_per_twip)) + 0.5
+      if _tick_twips % 1440 == 0:
+        _inch_label = format(_tick_twips // 1440, "d")
+        _extents = _cairo_context.text_extents(_inch_label)
+        _cairo_context.set_source_rgb(0.20, 0.20, 0.20)
+        _cairo_context.move_to(_tick_x - (_extents.width / 2.0), _band_top + (_band_height / 2.0) + 3.0)
+        _cairo_context.show_text(_inch_label)
+      elif _tick_twips % 720 == 0:
+        _cairo_context.set_source_rgb(0.35, 0.35, 0.35)
+        _cairo_context.move_to(_tick_x, _band_top + 4.0)
+        _cairo_context.line_to(_tick_x, _band_bottom - 4.0)
+        _cairo_context.stroke()
+      else:
+        _cairo_context.set_source_rgb(0.45, 0.45, 0.45)
+        _cairo_context.move_to(_tick_x, _band_bottom - 5.0)
+        _cairo_context.line_to(_tick_x, _band_bottom - 1.0)
+        _cairo_context.stroke()
+      _tick_twips += 180
+
+    # Render active paragraph tab stops (and any live drag preview stop) as Left markers along the ruler.
+    _drag_state = getattr(self, "_ruler_drag", None)
+    _displayed_stops = list(getattr(_active_para, "tab_stops", []))
+    if _drag_state is not None:
+      _orig_idx = _drag_state.get("index", -1)
+      if 0 <= _orig_idx < len(_displayed_stops):
+        _displayed_stops.pop(_orig_idx)
+      if not _drag_state.get("torn_off", False):
+        _displayed_stops.append((_drag_state["pos_twips"], "left"))
+    for _stop_twips, _stop_align in _displayed_stops:
+      _stop_x = _printable_start + (float(_stop_twips) * _pixels_per_twip)
+      self._draw_tab_glyph(_cairo_context, _stop_x, _band_bottom - 2.0, "left")
+
+    # Paint the static Left-tab indicator box on the far left of the ruler bar.
+    _btn_x = 4.0
+    _btn_y = _band_top
+    _btn_size = _band_height
+    _cairo_context.set_source_rgb(0.96, 0.96, 0.96)
+    _cairo_context.rectangle(_btn_x, _btn_y, _btn_size, _btn_size)
+    _cairo_context.fill()
+    _cairo_context.set_source_rgb(0.55, 0.55, 0.55)
+    _cairo_context.rectangle(_btn_x + 0.5, _btn_y + 0.5, _btn_size - 1.0, _btn_size - 1.0)
+    _cairo_context.stroke()
+    self._draw_tab_glyph(_cairo_context, _btn_x + (_btn_size / 2.0) - 1.0, _btn_y + _btn_size - 5.0, "left")
+
+    # Draw bottom separator line beneath the ruler bar.
+    _cairo_context.set_source_rgb(0.68, 0.68, 0.68)
+    _cairo_context.move_to(0.0, _bar_height - 0.5)
+    _cairo_context.line_to(_bar_width, _bar_height - 0.5)
+    _cairo_context.stroke()
+    _result = False
+    return _result
 
   def _deserialize_rtf(self, _rtf_text):
     # Parse basic RTF text, font/colour tables, lists, indentation, and formatting into the document model.
@@ -1782,14 +1986,50 @@ class _document_window(Gtk.Window):
     self._model.modified = False  # Mark freshly loaded document as unmodified.
     return
 
+  def _draw_tab_glyph(self, _cairo_context, _center_x, _base_y, _tab_align):
+    # Draw a crisp Left, Center, Right, or Decimal tab-stop marker at (_center_x, _base_y).
+    _cairo_context.save()
+    _cairo_context.set_source_rgb(0.10, 0.10, 0.10)
+    _cairo_context.set_line_width(1.6)
+    _x = round(_center_x) + 0.5
+    _y = round(_base_y) + 0.5
+    if _tab_align == "left":
+      _cairo_context.move_to(_x, _y - 6.0)
+      _cairo_context.line_to(_x, _y)
+      _cairo_context.line_to(_x + 5.0, _y)
+      _cairo_context.stroke()
+    elif _tab_align == "right":
+      _cairo_context.move_to(_x, _y - 6.0)
+      _cairo_context.line_to(_x, _y)
+      _cairo_context.line_to(_x - 5.0, _y)
+      _cairo_context.stroke()
+    elif _tab_align == "center":
+      _cairo_context.move_to(_x, _y - 6.0)
+      _cairo_context.line_to(_x, _y)
+      _cairo_context.move_to(_x - 4.5, _y)
+      _cairo_context.line_to(_x + 4.5, _y)
+      _cairo_context.stroke()
+    elif _tab_align == "decimal":
+      _cairo_context.move_to(_x, _y - 6.0)
+      _cairo_context.line_to(_x, _y)
+      _cairo_context.move_to(_x - 4.5, _y)
+      _cairo_context.line_to(_x + 4.5, _y)
+      _cairo_context.stroke()
+      _cairo_context.arc(_x + 2.8, _y - 3.2, 1.1, 0.0, 6.2831853)
+      _cairo_context.fill()
+    _cairo_context.restore()
+    _result = None
+    return _result
+
   def _ensure_cursor_visible(self):
     # Adjust self._scrolled's vertical adjustment so the active caret stays visible inside the viewport.
     _vertical_adjust = self._scrolled.get_vadjustment()
     if _vertical_adjust is not None:
       _insert_iter = self._buffer.get_iter_at_mark(self._buffer.get_insert())
       _rect = self._textview.get_iter_location(_insert_iter)
-      # Convert buffer y-coordinate to scrolled viewport coordinate (20px _page_box + TOP_MARGIN).
-      _offset_y = 20 + TOP_MARGIN
+      # Convert buffer y-coordinate to scrolled viewport coordinate (20px _page_box + live top margin).
+      _top_margin_px = int(round(float(self._model.margin_top) * (96.0 / 1440.0)))
+      _offset_y = 20 + _top_margin_px
       _caret_top = _rect.y + _offset_y
       _caret_bottom = _rect.y + _rect.height + _offset_y
       _view_top = _vertical_adjust.get_value()
@@ -2473,147 +2713,115 @@ class _document_window(Gtk.Window):
     _result = _text_iter
     return _result
 
-  def _sync_view_from_model(self, _cursor_pos=None, _sel_bound_pos=None):
-    # Rebuild the Gtk.TextBuffer display from self._model while preserving scroll, cursor, and page size.
-    self._apply_page_geometry()  # Sync widget margins and page dimensions before rebuilding text.
-    _vertical_adjust = self._scrolled.get_vadjustment()
-    _vertical_position = _vertical_adjust.get_value() if _vertical_adjust is not None else 0.0  # Save scroll offset.
-    _default_tab_px = int(round(720.0 * (96.0 / 1440.0)))  # Convert 720-twip default tab stop to 96-DPI pixels.
-    _half_tab_px = int(round(360.0 * (96.0 / 1440.0)))  # Convert 360-twip list marker offset to 96-DPI pixels.
-    _left_margin_px = int(round(float(self._model.margin_left) * (96.0 / 1440.0)))  # Convert left margin to pixels.
-    self._syncing_view = True  # Suppress buffer change callbacks during programmatic rebuild.
-    try:
-      self._buffer.set_text("")  # Clear existing text buffer contents.
-      self._para_line_map = []  # Reset mapping from paragraph index to (buffer_offset, marker_length).
-      _tag_table = self._buffer.get_tag_table()
-      for _para_index, _para in enumerate(self._model.paragraphs):
-        _line_start_off = self._buffer.get_char_count()  # Record buffer start offset for this paragraph.
-        _marker = self._model._format_list_marker(_para_index)  # Build bullet or numbered list prefix string.
-        _marker_len = len(_marker)
-        self._para_line_map.append((_line_start_off, _marker_len))
+  def _sync_view_from_model(self, _cursor_pos=None, _selection_bound=None):
+    # Rebuild the Gtk.TextBuffer from self._model and restore cursor, tags, and tab stops.
+    self._syncing_view = True  # Suppress buffer signal handlers during programmatic rebuild.
+    self._apply_page_geometry()  # Synchronize sheet dimensions and margins with current model geometry.
+    _buffer = self._buffer  # Target Gtk.TextBuffer for the active document view.
+    _buffer.set_text("")  # Clear existing buffer text before inserting model paragraphs.
+    self._para_line_map = []  # Reset mapping from model paragraph index to (line_start, marker_len).
 
-        if _marker_len > 0:
-          _insert_iter = self._buffer.get_end_iter()
-          _marker_tags = [_tag_table.lookup("list_marker")]  # Make list marker non-editable.
-          if _para.runs:
-            _marker_run = _para.runs[0]  # Match marker font/size/colour to first run in paragraph.
-          elif _cursor_pos is not None and _cursor_pos[0] == _para_index and self._pending_style is not None:
-            _marker_run = self._pending_style  # Use pending style when paragraph is empty at cursor.
-          else:
-            _marker_run = self._model._style_at(_para_index, 0)
-          _marker_style = _marker_run._clone(_marker_run.text)
-          _marker_style.bold = False  # Keep list markers unbolded.
-          _marker_style.italic = False  # Keep list markers non-italic.
-          _marker_style.underline = False  # Keep list markers un-underlined.
-          _marker_style.strike = False  # Keep list markers free of strikethrough formatting.
-          _marker_style.hidden = False  # Keep list markers visible even if first run is hidden.
-          _marker_style.script = "normal"  # Keep list markers on normal baseline.
-          _marker_tags.extend(self._get_run_tags(_marker_style))
-          self._buffer.insert_with_tags(_insert_iter, _marker, *_marker_tags)  # Insert styled list marker prefix.
+    _pixels_per_twip = 96.0 / 1440.0  # Convert twips (1440/inch) to screen pixels (96 DPI).
+    _base_left_margin_px = int(round(float(self._model.margin_left) * _pixels_per_twip))  # Sheet left margin in px.
+    _base_right_margin_px = int(round(float(self._model.margin_right) * _pixels_per_twip))  # Sheet right margin in px.
+    _list_tab_px = int(round(720.0 * _pixels_per_twip))  # Default list text column offset (720 twips = 48 px).
+    _hanging_px = int(round(360.0 * _pixels_per_twip))  # Hanging bullet/number offset (360 twips = 24 px).
 
-        for _run in _para.runs:
-          if len(_run.text) > 0:
-            _insert_iter = self._buffer.get_end_iter()
-            _run_tags = self._get_run_tags(_run)  # Fetch pooled tags matching this run's style.
-            self._buffer.insert_with_tags(_insert_iter, _run.text, *_run_tags)  # Insert formatted run text.
+    _justify_map = {
+      "left": Gtk.Justification.LEFT,
+      "center": Gtk.Justification.CENTER,
+      "right": Gtk.Justification.RIGHT,
+      "justify": Gtk.Justification.FILL
+    }  # Map model alignment names to Gtk.Justification enum values.
 
-        if _para_index < len(self._model.paragraphs) - 1:
-          _insert_iter = self._buffer.get_end_iter()
-          self._buffer.insert(_insert_iter, "\n")  # Separate paragraphs with a newline character.
+    for _para_index, _para in enumerate(self._model.paragraphs):
+      _line_start = _buffer.get_end_iter().get_offset()  # Record buffer character offset where paragraph begins.
+      _marker = self._model._format_list_marker(_para_index)  # Compute bullet/number prefix or empty string.
+      _marker_len = len(_marker)  # Length in characters of non-editable list prefix.
+      self._para_line_map.append((_line_start, _marker_len))  # Save line metadata for cursor mapping.
 
-        _line_res = self._buffer.get_iter_at_line(_para_index)
-        _para_start_iter = _line_res[1] if isinstance(_line_res, tuple) else _line_res
-        _para_end_iter = _para_start_iter.copy()
-        if not _para_end_iter.ends_line():
-          _para_end_iter.forward_to_line_end()  # Advance end iterator to the end of this paragraph line.
-        if _para_start_iter.equal(_para_end_iter) and _para_index < len(self._model.paragraphs) - 1:
-          _para_end_iter.forward_char()  # Include newline on empty non-final lines so tags attach.
+      if _marker_len > 0:
+        _iter = _buffer.get_end_iter()  # Position iterator at end of buffer.
+        _buffer.insert(_iter, _marker)  # Insert bullet or sequence number followed by tab.
+        _mark_start = _buffer.get_iter_at_offset(_line_start)  # Locate start of inserted marker.
+        _mark_end = _buffer.get_iter_at_offset(_line_start + _marker_len)  # Locate end of inserted marker.
+        _buffer.apply_tag_by_name("list_marker", _mark_start, _mark_end)
+        if len(_para.runs) > 0:
+          _marker_style = _para.runs[0]._clone(u"")  # Inherit font family, size, and colour from first run.
+          _marker_style.bold = False  # Keep bullet/number weight regular even if text is bold.
+          _marker_style.italic = False  # Keep bullet/number upright even if text is italic.
+          _marker_style.underline = False  # Keep bullet/number un-underlined.
+          _marker_style.strike = False  # Keep bullet/number unstruck.
+          _marker_style.hidden = False  # Keep list bullet/number visible even if first run is hidden.
+          _marker_style.script = "normal"  # Keep bullet/number on normal baseline.
+          for _tag in self._get_run_tags(_marker_style):
+            _buffer.apply_tag(_tag, _mark_start, _mark_end)  # Apply styled tags to list marker.
 
-        _align_tag = _tag_table.lookup("align_" + _para.align)
-        if _align_tag is not None:
-          self._buffer.apply_tag(_align_tag, _para_start_iter, _para_end_iter)  # Apply paragraph alignment tag.
-        # Apply explicit paragraph indent and spacing tags so no paragraph inherits view-level fallback margins.
-        _user_left_px = int(round(float(_para.left_indent) * (96.0 / 1440.0)))  # Convert user left indent to pixels.
-        _user_first_px = int(round(float(_para.first_indent) * (96.0 / 1440.0)))  # Convert first-line indent to pixels.
-        _above_px = max(0, int(round(float(getattr(_para, "space_before", 0)) * (96.0 / 1440.0))))  # Space before in px.
-        _below_px = max(0, int(round(float(getattr(_para, "space_after", 0)) * (96.0 / 1440.0))))  # Space after in px.
-        _base_pt = max([_run.size for _run in _para.runs]) if _para.runs else float(self._model.default_size)  # Base font pt.
-        _line_mult = max(1.0, float(getattr(_para, "line_spacing", 240)) / 240.0)  # Compute line spacing multiplier.
-        _wrap_px = max(0, int(round((_line_mult - 1.0) * _base_pt * (96.0 / 72.0))))  # Compute inter-line wrap gap in px.
-        _is_list = _para.list_style != "none"
-        if not _para_start_iter.equal(_para_end_iter):
-          _total_left_px = _left_margin_px + (_half_tab_px if _is_list else 0) + _user_left_px  # Combine margin + indent.
-          _total_first_px = (-_half_tab_px + _user_first_px) if _is_list else _user_first_px  # Apply hanging offset.
-          _indent_key = ("indent", _total_left_px, _total_first_px, _is_list, _above_px, _below_px, _wrap_px)
-          _indent_tag = self._tag_cache.get(_indent_key)
-          if _indent_tag is None:
-            if _is_list:
-              _tabs = Pango.TabArray.new(16, True)  # Create tab stops aligned to list body column.
-              for _tab_index in range(16):
-                _tabs.set_tab(
-                  _tab_index, Pango.TabAlign.LEFT, _half_tab_px + (_tab_index * _default_tab_px)
-                )  # Space list tabs every 0.5 inch past the list text indent.
-              _indent_tag = self._buffer.create_tag(
-                None, left_margin=_total_left_px, indent=_total_first_px, tabs=_tabs,
-                pixels_above_lines=_above_px, pixels_below_lines=_below_px, pixels_inside_wrap=_wrap_px
-              )  # Create pooled list indentation and line/paragraph spacing tag.
-            else:
-              _indent_tag = self._buffer.create_tag(
-                None, left_margin=_total_left_px, indent=_total_first_px,
-                pixels_above_lines=_above_px, pixels_below_lines=_below_px, pixels_inside_wrap=_wrap_px
-              )  # Create pooled paragraph indentation and line/paragraph spacing tag.
-            self._tag_cache[_indent_key] = _indent_tag
-          self._buffer.apply_tag(_indent_tag, _para_start_iter, _para_end_iter)  # Apply indentation and spacing tag.
+      _char_offset = _line_start + _marker_len  # Start offset for user-editable paragraph text.
+      for _run in _para.runs:
+        if len(_run.text) > 0:
+          _iter = _buffer.get_end_iter()  # Position iterator at end of buffer.
+          _buffer.insert(_iter, _run.text)  # Insert run's Unicode text segment.
+          _run_start = _buffer.get_iter_at_offset(_char_offset)  # Locate start of inserted run.
+          _run_end = _buffer.get_iter_at_offset(_char_offset + len(_run.text))  # Locate end of inserted run.
+          for _tag in self._get_run_tags(_run):
+            _buffer.apply_tag(_tag, _run_start, _run_end)  # Apply font, size, colour, and style tags.
+          _char_offset += len(_run.text)  # Advance offset to end of inserted run.
+      _line_end = _buffer.get_end_iter().get_offset()  # Record end offset of paragraph before newline.
+      if _para_index < len(self._model.paragraphs) - 1:
+        _buffer.insert(_buffer.get_end_iter(), "\n")  # Separate paragraphs with a newline character.
 
-      # Mirror the final empty paragraph's geometry on Gtk.TextView because zero-length trailing lines cannot hold a tag.
-      _last_para = self._model.paragraphs[-1]
-      if _last_para._length() == 0 and _last_para.list_style == "none":
-        _last_left_px = _left_margin_px + int(round(float(_last_para.left_indent) * (96.0 / 1440.0)))
-        _last_first_px = int(round(float(_last_para.first_indent) * (96.0 / 1440.0)))
-        _last_above_px = max(0, int(round(float(getattr(_last_para, "space_before", 0)) * (96.0 / 1440.0))))
-        _last_below_px = max(0, int(round(float(getattr(_last_para, "space_after", 0)) * (96.0 / 1440.0))))
-        _last_mult = max(1.0, float(getattr(_last_para, "line_spacing", 240)) / 240.0)  # Compute trailing line multiplier.
-        _last_wrap_px = max(0, int(round((_last_mult - 1.0) * float(self._model.default_size) * (96.0 / 72.0))))
-        _just_map = {
-          "left": Gtk.Justification.LEFT, "center": Gtk.Justification.CENTER,
-          "right": Gtk.Justification.RIGHT, "justify": Gtk.Justification.FILL
-        }
-        self._textview.set_left_margin(_last_left_px)  # Mirror trailing empty paragraph left margin on view.
-        self._textview.set_indent(_last_first_px)  # Mirror trailing empty paragraph first-line indent on view.
-        self._textview.set_pixels_above_lines(_last_above_px)  # Mirror trailing empty space-before on view.
-        self._textview.set_pixels_below_lines(_last_below_px)  # Mirror trailing empty space-after on view.
-        self._textview.set_pixels_inside_wrap(_last_wrap_px)  # Mirror trailing empty line spacing on view.
-        self._textview.set_justification(_just_map.get(_last_para.align, Gtk.Justification.LEFT))
+      # Apply paragraph-level alignment, indentation, vertical spacing, line spacing, and tab stops.
+      _is_list = (_para.list_style != "none")
+      _user_left_px = int(round(float(_para.left_indent) * _pixels_per_twip))
+      _user_first_px = int(round(float(_para.first_indent) * _pixels_per_twip))
+      _user_right_px = int(round(float(getattr(_para, "right_indent", 0)) * _pixels_per_twip))
+      _space_before_px = int(round(float(getattr(_para, "space_before", 0)) * _pixels_per_twip))
+      _space_after_px = int(round(float(getattr(_para, "space_after", 0)) * _pixels_per_twip))
+      _line_spacing_twips = max(240, int(getattr(_para, "line_spacing", 240)))
+      if _is_list:
+        _left_margin_px = max(0, _base_left_margin_px + _list_tab_px + _user_left_px)
+        _first_indent_px = -_hanging_px + _user_first_px
       else:
-        self._textview.set_left_margin(_left_margin_px)  # Restore page left margin on view.
-        self._textview.set_indent(0)
-        self._textview.set_pixels_above_lines(0)  # Reset view-level space-before when final line holds a tag.
-        self._textview.set_pixels_below_lines(0)  # Reset view-level space-after when final line holds a tag.
-        self._textview.set_pixels_inside_wrap(0)  # Reset view-level line spacing when final line holds a tag.
-        self._textview.set_justification(Gtk.Justification.LEFT)
+        _left_margin_px = max(0, _base_left_margin_px + _user_left_px)
+        _first_indent_px = _user_first_px
+      _right_margin_px = max(0, _base_right_margin_px + _user_right_px)
 
-      self._textview.set_wrap_mode(Gtk.WrapMode.NONE)
-      self._textview.set_wrap_mode(Gtk.WrapMode.WORD_CHAR)
+      _para_tag = _buffer.create_tag(
+        None,
+        justification=_justify_map.get(_para.align, Gtk.Justification.LEFT),
+        left_margin=_left_margin_px,
+        right_margin=_right_margin_px,
+        indent=_first_indent_px,
+        pixels_above_lines=_space_before_px,
+        pixels_below_lines=_space_after_px,
+        tabs=self._build_tabs(_para, _is_list, 96.0)
+      )
+      if _line_spacing_twips > 240:
+        _ref_pt = float(self._model.default_size)
+        for _run in _para.runs:
+          if _run.size > _ref_pt:
+            _ref_pt = float(_run.size)
+        _extra_leading_px = int(round(((_line_spacing_twips - 240.0) / 240.0) * _ref_pt * (96.0 / 72.0)))
+        _para_tag.set_property("pixels-inside-wrap", max(0, _extra_leading_px))
+      _p_start = _buffer.get_iter_at_offset(_line_start)
+      _p_end = _buffer.get_iter_at_offset(_line_end)
+      _buffer.apply_tag(_para_tag, _p_start, _p_end)
 
-      if _cursor_pos is not None:
-        _insert_iter = self._model_pos_to_iter(*_cursor_pos)  # Convert model cursor position to Gtk.TextIter.
-        if _sel_bound_pos is not None and _sel_bound_pos != _cursor_pos:
-          _bound_iter = self._model_pos_to_iter(*_sel_bound_pos)  # Convert selection bound to Gtk.TextIter.
-          self._buffer.select_range(_insert_iter, _bound_iter)  # Restore active selection range.
-        else:
-          self._buffer.place_cursor(_insert_iter)  # Restore collapsed cursor position.
-    finally:
-      self._syncing_view = False  # Re-enable buffer signal handlers.
+    if _cursor_pos is not None:
+      _ins_iter = self._model_pos_to_iter(_cursor_pos[0], _cursor_pos[1])
+      if _selection_bound is not None:
+        _bound_iter = self._model_pos_to_iter(_selection_bound[0], _selection_bound[1])
+        _buffer.select_range(_ins_iter, _bound_iter)
+      else:
+        _buffer.place_cursor(_ins_iter)
 
-    if _vertical_adjust is not None:
-      def _restore_scroll():
-        _vertical_adjust.set_value(_vertical_position)  # Restore saved vertical scroll offset on idle.
-        _done = False
-        return _done
-      GLib.idle_add(_restore_scroll, priority=GLib.PRIORITY_LOW)
-    self._update_title()  # Refresh window title modified status.
-    self._sync_toolbar_to_cursor()  # Sync toolbar controls to current cursor formatting.
-    GLib.idle_add(self._page_box.queue_resize, priority=GLib.PRIORITY_LOW)  # Request layout resize on idle.
+    self._syncing_view = False  # Re-enable buffer signal handlers after rebuild completes.
+    self._sync_toolbar_to_cursor()  # Refresh toolbar toggle buttons, font controls, and title bar.
+    self._update_title()  # Refresh window title bar filename and unsaved asterisk.
+    if getattr(self, "_ruler_bar", None) is not None:
+      self._ruler_bar.queue_draw()  # Redraw ruler markers to reflect active paragraph tab stops and indents.
+    GLib.idle_add(self._ensure_cursor_visible)  # Defer viewport scroll adjustment until layout settles.
     _result = None
     return _result
 
@@ -2702,8 +2910,11 @@ class _document_window(Gtk.Window):
         _list_index += 1
     finally:
       self._updating_toolbar = False
+    if getattr(self, "_ruler_bar", None) is not None:
+      self._ruler_bar.queue_draw()  # Redraw ruler markers whenever the caret moves to a different paragraph.
     _result = None
     return _result
+
 
   def _toggle_list(self, _list_style):
     # Toggle a list style on or off across the currently selected paragraphs.
@@ -3136,6 +3347,263 @@ class _document_window(Gtk.Window):
         self._sync_view_from_model(_start_pos, _end_pos)  # Refresh the view while preserving selection.
     return
 
+  def _on_tabs_dialog(self, _widget):
+    # Display the Tabs formatting dialog with taller list, disabled Alignment combo, and aligned button row.
+    (_start_para, _start_offset), (_end_para, _end_offset) = self._get_model_selection()  # Fetch selection bounds.
+    _first_para = self._model.paragraphs[_start_para]  # Read initial tab stops from first selected paragraph.
+    _working_stops = list(getattr(_first_para, "tab_stops", []))  # Maintain editable copy of (twips, align) tuples.
+    _max_in = round(
+      max(1.0, float(self._model.paper_width - self._model.margin_left - self._model.margin_right) / 1440.0), 4
+    )  # Compute maximum printable width in inches for the position spinner.
+
+    _dialog = Gtk.Dialog(title="Tabs", parent=self, flags=Gtk.DialogFlags.MODAL)  # Create modal Tabs dialog.
+    _dialog.set_default_size(520, -1)  # Match dialog width across Font, Paragraph, and List dialogs.
+    _dialog.add_buttons(Gtk.STOCK_CANCEL, Gtk.ResponseType.CANCEL, Gtk.STOCK_OK, Gtk.ResponseType.OK)
+    _dialog.set_default_response(Gtk.ResponseType.OK)  # Bind Enter key to confirm dialog changes.
+
+    _cancel_button = _dialog.get_widget_for_response(Gtk.ResponseType.CANCEL)  # Retrieve generated Cancel button.
+    _ok_button = _dialog.get_widget_for_response(Gtk.ResponseType.OK)  # Retrieve generated OK button.
+    _action_area = _dialog.get_action_area()  # Fetch standard dialog action area container.
+    _action_area.remove(_cancel_button)  # Detach Cancel from theme-padded action area.
+    _action_area.remove(_ok_button)  # Detach OK from theme-padded action area.
+    _action_area.set_no_show_all(True)  # Prevent empty action area from adding bottom padding.
+    _action_area.hide()
+
+    # Single bottom button row with Add/Delete on the left and Cancel/OK on the right so all buttons line up.
+    _bottom_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+    _bottom_row.set_hexpand(True)
+    _add_button = Gtk.Button.new_with_mnemonic("_Add")
+    _delete_button = Gtk.Button.new_with_mnemonic("_Delete")
+    _add_button.set_size_request(91, -1)
+    _delete_button.set_size_request(91, -1)
+    _cancel_button.set_size_request(92, -1)
+    _ok_button.set_size_request(92, -1)
+    _bottom_row.pack_start(_add_button, False, False, 0)
+    _bottom_row.pack_start(_delete_button, False, False, 0)
+    _bottom_spacer = Gtk.Box()
+    _bottom_spacer.set_hexpand(True)
+    _bottom_row.pack_start(_bottom_spacer, True, True, 0)
+    _bottom_row.pack_start(_cancel_button, False, False, 0)
+    _bottom_row.pack_start(_ok_button, False, False, 0)
+
+    _content = _dialog.get_content_area()
+    _content.set_spacing(14)  # Separate main two-column layout from bottom button row.
+    _content.set_margin_top(12)
+    _content.set_margin_bottom(12)
+    _content.set_margin_start(14)
+    _content.set_margin_end(14)
+
+    _columns = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=24)  # Split into left list and right controls.
+    _content.pack_start(_columns, True, True, 0)
+
+    # Left column: "Tabs" bold heading and taller scrollable list of positions.
+    _left_col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+    _columns.pack_start(_left_col, False, False, 0)
+
+    _tabs_hdr = Gtk.Label(xalign=0.0)
+    _tabs_hdr.set_markup("<b>Tabs</b>")
+    _left_col.pack_start(_tabs_hdr, False, False, 0)
+
+    _scrolled_list = Gtk.ScrolledWindow()
+    _scrolled_list.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+    _scrolled_list.set_shadow_type(Gtk.ShadowType.IN)
+    _scrolled_list.set_size_request(190, 135)
+    _tab_listbox = Gtk.ListBox()
+    _tab_listbox.set_selection_mode(Gtk.SelectionMode.SINGLE)
+    _scrolled_list.add(_tab_listbox)
+    _left_col.pack_start(_scrolled_list, True, True, 0)
+
+    # Right column: Position spinner and disabled Alignment dropdown (still updated when selecting a tab row).
+    _right_grid = Gtk.Grid()
+    _right_grid.set_row_spacing(10)
+    _right_grid.set_column_spacing(12)
+    _right_grid.set_margin_top(22)
+    _right_grid.set_hexpand(True)
+    _right_grid.set_halign(Gtk.Align.END)
+    _columns.pack_start(_right_grid, True, True, 0)
+
+    _pos_label = Gtk.Label(label="Position:", xalign=0.0)
+    _init_pos_in = round(float(_working_stops[0][0]) / 1440.0, 4) if _working_stops else 0.5
+    _pos_adj = Gtk.Adjustment(value=_init_pos_in, lower=0.0, upper=_max_in, step_increment=0.125, page_increment=0.5)
+    _pos_spin = Gtk.SpinButton(adjustment=_pos_adj, climb_rate=0.125, digits=4)
+    _pos_spin.set_size_request(150, -1)
+    _right_grid.attach(_pos_label, 0, 0, 1, 1)
+    _right_grid.attach(_pos_spin, 1, 0, 1, 1)
+    _align_label = Gtk.Label(label="Alignment:", xalign=0.0)
+    _align_combo = Gtk.ComboBoxText()
+    _align_combo.set_size_request(150, -1)
+    for _align_id, _align_text in [
+      ("left", "Left"),
+      ("center", "Centre"),
+      ("right", "Right"),
+      ("decimal", "Decimal")
+    ]:
+      _align_combo.append(_align_id, _align_text)
+    _align_combo.set_active_id(_working_stops[0][1] if _working_stops else "left")
+    _align_combo.set_sensitive(False)  # Disable interactive selection while keeping live row-selection updates.
+    _right_grid.attach(_align_label, 0, 1, 1, 1)
+    _right_grid.attach(_align_combo, 1, 1, 1, 1)
+    _syncing_list = [False]  # Guard against recursive callbacks while rebuilding rows or syncing widgets.
+
+    def _parse_pos_twips():
+      # Parse the current Position entry text or spinner value into clamped twips, or return None if blank.
+      _raw_text = _pos_spin.get_text().strip()
+      if not _raw_text:
+        _result = None
+      else:
+        try:
+          _typed_in = max(0.0, min(_max_in, float(_raw_text)))
+        except ValueError:
+          try:
+            _pos_spin.update()
+          except Exception:
+            pass
+          _typed_in = max(0.0, min(_max_in, _pos_spin.get_value()))
+        _result = max(0, int(round(_typed_in * 1440.0)))
+      return _result
+
+    def _refresh_tab_list(_select_twips=None):
+      # Rebuild Gtk.ListBox rows from _working_stops plus a trailing empty slot, and select _select_twips or the empty slot.
+      _syncing_list[0] = True
+      _working_stops.sort(key=lambda _item: _item[0])
+      for _child in _tab_listbox.get_children():
+        _tab_listbox.remove(_child)
+      _target_row = None
+      for _stop_twips, _stop_align in _working_stops:
+        _row = Gtk.ListBoxRow()
+        _row._stop_data = (_stop_twips, _stop_align)
+        _inches_str = format(float(_stop_twips) / 1440.0, ".4f") + "in"
+        _row_lbl = Gtk.Label(label=_inches_str, xalign=0.0)
+        _row_lbl.set_margin_start(6)
+        _row_lbl.set_margin_end(6)
+        _row_lbl.set_margin_top(3)
+        _row_lbl.set_margin_bottom(3)
+        _row.add(_row_lbl)
+        _tab_listbox.add(_row)
+        if _select_twips is not None and _stop_twips == _select_twips:
+          _target_row = _row
+
+      # Append a trailing empty row representing the next free tab slot.
+      _empty_row = Gtk.ListBoxRow()
+      _empty_row._stop_data = None
+      _empty_lbl = Gtk.Label(label=" ", xalign=0.0)
+      _empty_lbl.set_margin_start(6)
+      _empty_lbl.set_margin_end(6)
+      _empty_lbl.set_margin_top(3)
+      _empty_lbl.set_margin_bottom(3)
+      _empty_row.add(_empty_lbl)
+      _tab_listbox.add(_empty_row)
+      if _target_row is None:
+        _target_row = _empty_row
+
+      _tab_listbox.show_all()
+      _tab_listbox.select_row(_target_row)
+      if _target_row._stop_data is None:
+        _pos_spin.set_text("")
+        _align_combo.set_active_id("left")
+        _delete_button.set_sensitive(False)
+      else:
+        _stop_twips, _stop_align = _target_row._stop_data
+        _pos_spin.set_value(round(float(_stop_twips) / 1440.0, 4))
+        _align_combo.set_active_id(_stop_align if _stop_align in ("left", "center", "right", "decimal") else "left")
+        _delete_button.set_sensitive(True)
+      _syncing_list[0] = False
+      _result = None
+      return _result
+
+    def _on_row_selected(_listbox, _row):
+      # Populate Position spinner when an existing stop is clicked, or clear it when the empty row is clicked.
+      if not _syncing_list[0]:
+        _syncing_list[0] = True
+        if _row is not None and getattr(_row, "_stop_data", None) is not None:
+          _stop_twips, _stop_align = _row._stop_data
+          _pos_spin.set_value(round(float(_stop_twips) / 1440.0, 4))
+          _align_combo.set_active_id(_stop_align if _stop_align in ("left", "center", "right", "decimal") else "left")
+          _delete_button.set_sensitive(True)
+        else:
+          _pos_spin.set_text("")
+          _align_combo.set_active_id("left")
+          _delete_button.set_sensitive(False)
+          _pos_spin.grab_focus()
+        _syncing_list[0] = False
+      _result = None
+      return _result
+
+    def _on_pos_changed(_widget):
+      # Live-update the currently selected existing tab row whenever Position is edited.
+      if not _syncing_list[0]:
+        _selected_row = _tab_listbox.get_selected_row()
+        if _selected_row is not None and getattr(_selected_row, "_stop_data", None) is not None:
+          _new_twips = _parse_pos_twips()
+          if _new_twips is not None:
+            _old_twips, _old_align = _selected_row._stop_data
+            _updated = []
+            for _pos, _al in _working_stops:
+              if _pos == _old_twips:
+                _updated.append((_new_twips, _old_align))
+              elif _pos != _new_twips:
+                _updated.append((_pos, _al))
+            del _working_stops[:]
+            _working_stops.extend(_updated)
+            _selected_row._stop_data = (_new_twips, _old_align)
+            _row_lbl = _selected_row.get_child()
+            if isinstance(_row_lbl, Gtk.Label):
+              _row_lbl.set_text(format(float(_new_twips) / 1440.0, ".4f") + "in")
+      _result = None
+      return _result
+
+    def _on_add_clicked(_btn):
+      # Add or replace a Left tab stop from the Position entry, then select the next empty list row.
+      _new_twips = _parse_pos_twips()
+      if _new_twips is not None:
+        _filtered = [(_p, _a) for (_p, _a) in _working_stops if _p != _new_twips]
+        del _working_stops[:]
+        _working_stops.extend(_filtered)
+        _working_stops.append((_new_twips, "left"))
+        _refresh_tab_list(None)
+      _pos_spin.grab_focus()
+      _result = None
+      return _result
+
+    def _on_delete_clicked(_btn):
+      # Remove the currently selected tab stop from _working_stops and select the empty row.
+      _selected_row = _tab_listbox.get_selected_row()
+      if _selected_row is not None and getattr(_selected_row, "_stop_data", None) is not None:
+        _rem_twips = _selected_row._stop_data[0]
+        _filtered = [(_p, _a) for (_p, _a) in _working_stops if _p != _rem_twips]
+        del _working_stops[:]
+        _working_stops.extend(_filtered)
+        _refresh_tab_list(None)
+      _pos_spin.grab_focus()
+      _result = None
+      return _result
+
+    _tab_listbox.connect("row-selected", _on_row_selected)
+    _pos_spin.connect("activate", _on_add_clicked)
+    _add_button.connect("clicked", _on_add_clicked)
+    _delete_button.connect("clicked", _on_delete_clicked)
+    _refresh_tab_list(None)  # Select the first empty slot at the bottom on open so typing + Add works immediately.
+    _content.pack_start(_bottom_row, False, False, 0)  # Place Add/Delete and Cancel/OK in one aligned bottom row.
+    _dialog.show_all()
+    _ok_button.grab_default()  # Ensure OK remains the default Enter-key target after re-packing.
+    _pos_spin.grab_focus()
+
+    if _dialog.run() == Gtk.ResponseType.OK:
+      _working_stops.sort(key=lambda _item: _item[0])
+      _orig_stops = list(getattr(_first_para, "tab_stops", []))
+      _any_diff = (_working_stops != _orig_stops) or any(
+        list(getattr(self._model.paragraphs[_idx], "tab_stops", [])) != _working_stops
+        for _idx in range(_start_para, _end_para + 1)
+      )
+      if _any_diff:
+        self._model._push_undo((_start_para, _start_offset))
+        self._model._apply_paragraph_style(_start_para, _end_para, _tab_stops=_working_stops)
+        self._sync_view_from_model((_end_para, _end_offset), (_start_para, _start_offset))
+
+    _dialog.destroy()
+    _result = None
+    return _result
+
   def _on_textview_button_press(self, _textview, _event):
     # Temporarily detach GtkSpell on right-click when the word under cursor has non-standard glyphs or digits.
     if _event.button == 3 and self._spell_checker is not None:
@@ -3350,8 +3818,9 @@ class _document_window(Gtk.Window):
           "page_break_before": _paragraph_item.page_break_before,
           "keep": _paragraph_item.keep,
           "keep_next": _paragraph_item.keep_next,
+          "tab_stops": list(_paragraph_item.tab_stops),
           "runs": _copied_runs
-        }  # Snapshot paragraph geometry, list state, spacing, pagination flags, and styled runs.
+        }  # Snapshot paragraph geometry, list state, spacing, pagination flags, tab stops, and styled runs.
         _styled_paragraphs.append(_para_meta)  # Append paragraph snapshot to internal clipboard cache.
 
       _plain_text = u"\n".join(_plain_chunks)  # Join selected paragraph lines with newlines.
@@ -3406,6 +3875,7 @@ class _document_window(Gtk.Window):
             _target_para.page_break_before = _para_meta.get("page_break_before", False)  # Restore page-break flag.
             _target_para.keep = _para_meta.get("keep", False)  # Restore keep-lines-together flag.
             _target_para.keep_next = _para_meta.get("keep_next", False)  # Restore keep-with-next flag.
+            _target_para.tab_stops = list(_para_meta.get("tab_stops", []))  # Restore copied custom tab stops.
           for _run in _para_meta["runs"]:
             if len(_run.text) > 0:
               _cursor_para, _cursor_offset = self._model._insert_text(
@@ -3419,7 +3889,8 @@ class _document_window(Gtk.Window):
 
       self._pending_style = None  # Clear transient typing style after paste completes.
       self._sync_view_from_model(_new_pos, _new_pos)  # Re-render text view and place caret at end of pasted text.
-    return
+    _result = None
+    return _result
 
   def _on_paste_text(self, _widget):
     # Paste plain text from the clipboard, normalizing Unicode super/subscript glyphs to ASCII.
@@ -4138,11 +4609,29 @@ class _document_window(Gtk.Window):
       _layout.set_alignment(_alignment_map.get(_paragraph_item.align, Pango.Alignment.LEFT))
       _layout.set_justify(_paragraph_item.align == "justify")
 
-      _tab_array = Pango.TabArray.new(16, False)
-      for _tab_index in range(16):
-        _tab_array.set_tab(
-          _tab_index, Pango.TabAlign.LEFT, int(round((_tab_index + 1) * _default_tab_pt * Pango.SCALE))
-        )
+      _tab_align_map = {
+        "left": Pango.TabAlign.LEFT,
+        "center": getattr(Pango.TabAlign, "CENTER", Pango.TabAlign.LEFT),
+        "right": getattr(Pango.TabAlign, "RIGHT", Pango.TabAlign.LEFT),
+        "decimal": getattr(Pango.TabAlign, "DECIMAL", Pango.TabAlign.LEFT)
+      }
+      _print_stops = []
+      _last_tab_pt = 0.0
+      _tab_offset_pt = (_target_offset - _list_left_points) if _is_list else _user_left_points
+      for _stop_twips, _stop_align in getattr(_paragraph_item, "tab_stops", []):
+        _stop_pt = max(0.0, (float(_stop_twips) / 20.0) - _tab_offset_pt)
+        if not _is_list or _stop_pt > 0.0:
+          _print_stops.append((_tab_align_map.get(_stop_align, Pango.TabAlign.LEFT), _stop_pt))
+          _last_tab_pt = max(_last_tab_pt, _stop_pt)
+      _next_grid_pt = (int(_last_tab_pt // _default_tab_pt) + 1) * _default_tab_pt
+      _pad_idx = 0
+      while _pad_idx < 16:
+        _print_stops.append((Pango.TabAlign.LEFT, _next_grid_pt))
+        _next_grid_pt += _default_tab_pt
+        _pad_idx += 1
+      _tab_array = Pango.TabArray.new(len(_print_stops), False)
+      for _tab_index, (_pango_align, _stop_pt) in enumerate(_print_stops):
+        _tab_array.set_tab(_tab_index, _pango_align, int(round(_stop_pt * Pango.SCALE)))
       _layout.set_tabs(_tab_array)
 
       if not _is_list and _user_first_points != 0.0:
@@ -4396,6 +4885,102 @@ class _document_window(Gtk.Window):
     _result = None
     return _result
 
+  def _on_ruler_motion(self, _widget, _event):
+    # Update live tab-stop position or tear-off removal state while dragging along the ruler.
+    _result = False
+    _drag_state = getattr(self, "_ruler_drag", None)
+    if _drag_state is not None:
+      _alloc = _widget.get_allocation()
+      _sheet_left, _sheet_width, _printable_start, _printable_end, _active_para = self._ruler_geometry(_widget)
+      _snap = not bool(_event.state & Gdk.ModifierType.MOD1_MASK)
+      _drag_state["pos_twips"] = self._ruler_pixels_to_twips(_event.x, _printable_start, _snap)
+      _drag_state["torn_off"] = (_event.y < -6.0 or _event.y > float(_alloc.height) + 6.0)
+      _widget.queue_draw()
+      _result = True
+    return _result
+
+  def _on_ruler_press(self, _widget, _event):
+    # Handle clicks on the ruler tab-alignment selector button or tab-stop track.
+    _result = False
+    _alloc = _widget.get_allocation()
+    _sheet_left, _sheet_width, _printable_start, _printable_end, _active_para = self._ruler_geometry(_widget)
+    _modes = ["left", "center", "right", "decimal"]
+
+    if _event.button == 1 and _event.x <= float(_alloc.height):
+      # Cycle active tab-alignment mode when clicking the far-left selector box.
+      _cur_mode = getattr(self, "_ruler_tab_align", "left")
+      _next_mode = _modes[(_modes.index(_cur_mode) + 1) % len(_modes)] if _cur_mode in _modes else "left"
+      self._ruler_tab_align = _next_mode
+      _widget.queue_draw()
+      _result = True
+    else:
+      _pixels_per_twip = 96.0 / 1440.0
+      _stops = list(getattr(_active_para, "tab_stops", []))
+      _hit_index = -1
+      _best_dist = 7.0
+      for _idx, (_stop_twips, _stop_align) in enumerate(_stops):
+        _stop_x = _printable_start + (float(_stop_twips) * _pixels_per_twip)
+        _dist = abs(float(_event.x) - _stop_x)
+        if _dist <= _best_dist:
+          _best_dist = _dist
+          _hit_index = _idx
+
+      if _event.button == 3 and _hit_index >= 0:
+        # Cycle alignment mode immediately when right-clicking an existing tab stop.
+        _start_pos, _end_pos = self._get_model_selection()
+        self._model._push_undo(_start_pos)
+        _pos_twips, _old_align = _stops[_hit_index]
+        _new_align = _modes[(_modes.index(_old_align) + 1) % len(_modes)] if _old_align in _modes else "left"
+        _stops[_hit_index] = (_pos_twips, _new_align)
+        self._model._apply_paragraph_style(_start_pos[0], _end_pos[0], _tab_stops=_stops)
+        self._sync_view_from_model(_start_pos, _end_pos)
+        _result = True
+      elif _event.button == 1 and _sheet_left <= _event.x <= (_sheet_left + _sheet_width):
+        # Begin dragging an existing tab stop or placing a new one on the ruler track.
+        _snap = not bool(_event.state & Gdk.ModifierType.MOD1_MASK)
+        if _hit_index >= 0:
+          _pos_twips, _align = _stops[_hit_index]
+          self._ruler_drag = {
+            "index": _hit_index,
+            "pos_twips": _pos_twips,
+            "align": _align,
+            "torn_off": False
+          }
+        else:
+          _new_twips = self._ruler_pixels_to_twips(_event.x, _printable_start, _snap)
+          _active_mode = getattr(self, "_ruler_tab_align", "left")
+          self._ruler_drag = {
+            "index": -1,
+            "pos_twips": _new_twips,
+            "align": _active_mode,
+            "torn_off": False
+          }
+        _widget.queue_draw()
+        _result = True
+    return _result
+
+  def _on_ruler_release(self, _widget, _event):
+    # Commit the placed, moved, or torn-off tab stop to all selected paragraphs on mouse release.
+    _result = False
+    _drag_state = getattr(self, "_ruler_drag", None)
+    if _drag_state is not None and _event.button == 1:
+      self._ruler_drag = None
+      _start_pos, _end_pos = self._get_model_selection()
+      _para_idx = max(0, min(_start_pos[0], len(self._model.paragraphs) - 1))
+      _stops = list(getattr(self._model.paragraphs[_para_idx], "tab_stops", []))
+      _orig_idx = _drag_state.get("index", -1)
+      if 0 <= _orig_idx < len(_stops):
+        _stops.pop(_orig_idx)
+      if not _drag_state.get("torn_off", False):
+        _new_pos = _drag_state["pos_twips"]
+        _stops = [(_p, _a) for (_p, _a) in _stops if _p != _new_pos]
+        _stops.append((_new_pos, _drag_state["align"]))
+      self._model._push_undo(_start_pos)
+      self._model._apply_paragraph_style(_start_pos[0], _end_pos[0], _tab_stops=_stops)
+      self._sync_view_from_model(_start_pos, _end_pos)
+      _result = True
+    return _result
+
   def _on_save(self, _widget):
     # Save directly to _current_file if known, otherwise fall back to Save As.
     if self._current_file:
@@ -4446,7 +5031,7 @@ class _document_window(Gtk.Window):
       Gtk.main_quit()
 
   def _serialize_rtf(self):
-    # Serialize the document model (fonts, colours, geometry, lists, indentation, spacing, and runs) to RTF.
+    # Serialize the document model (fonts, colours, geometry, lists, indentation, spacing, tab stops, and runs) to RTF.
     _font_names = []  # Ordered unique font families for the RTF \fonttbl.
     _font_index = {}
     _colors = []  # Ordered unique RGB colours for the RTF \colortbl.
@@ -4513,6 +5098,7 @@ class _document_window(Gtk.Window):
     )  # Write page dimensions and margins in twips.
 
     _align_map = {"left": u"\\ql", "center": u"\\qc", "right": u"\\qr", "justify": u"\\qj"}
+    _tab_align_map = {"center": u"\\tqc", "right": u"\\tqr", "decimal": u"\\tqdec"}
     _list_pn_map = {
       "bullet": u"\\pnlvlblt", "dec": u"\\pnlvlbody\\pndec",
       "lcltr": u"\\pnlvlbody\\pnlcltr", "ucltr": u"\\pnlvlbody\\pnucltr",
@@ -4549,6 +5135,8 @@ class _document_window(Gtk.Window):
         _para_prefix += u"\\keep"  # Emit keep-lines-together control word when active.
       if getattr(_para, "keep_next", False):
         _para_prefix += u"\\keepn"  # Emit keep-with-next control word when active.
+      for _stop_pos, _stop_align in getattr(_para, "tab_stops", []):
+        _para_prefix += _tab_align_map.get(_stop_align, u"") + u"\\tx" + format(int(_stop_pos), "d")  # Emit tab stop.
       if getattr(_para, "extra_rtf", ""):
         _para_prefix += _para.extra_rtf  # Append preserved paragraph-level tags.
       _out.append(_para_prefix + u" ")
@@ -4676,6 +5264,35 @@ class _document_window(Gtk.Window):
     self._current_file = _path
     self._sync_view_from_model((0, 0), (0, 0))
     self._textview.grab_focus()
+
+  def _ruler_geometry(self, _widget):
+    # Compute pixel coordinates for the sheet, printable margins, and active paragraph on the ruler bar.
+    _pixels_per_twip = 96.0 / 1440.0
+    _sheet_width = round(float(self._model.paper_width) * _pixels_per_twip)
+    _left_margin_px = round(float(self._model.margin_left) * _pixels_per_twip)
+    _right_margin_px = round(float(self._model.margin_right) * _pixels_per_twip)
+    _sheet_left = 36.0
+    if getattr(self, "_textview", None) is not None and self._textview.get_realized():
+      _coords = self._textview.translate_coordinates(_widget, 0, 0)
+      if _coords is not None:
+        _sheet_left = float(_coords[0])
+    _printable_start = _sheet_left + _left_margin_px
+    _printable_end = max(_printable_start, _sheet_left + _sheet_width - _right_margin_px)
+    _start_pos, _end_pos = self._get_model_selection()
+    _para_idx = max(0, min(_start_pos[0], len(self._model.paragraphs) - 1))
+    _active_para = self._model.paragraphs[_para_idx]
+    _result = (_sheet_left, _sheet_width, _printable_start, _printable_end, _active_para)
+    return _result
+
+  def _ruler_pixels_to_twips(self, _x_px, _printable_start, _snap=True):
+    # Convert a ruler widget X pixel coordinate into twips measured from the left printable margin.
+    _twips_per_px = 1440.0 / 96.0
+    _max_twips = int(max(0, self._model.paper_width - self._model.margin_left - self._model.margin_right))
+    _raw_twips = int(round((float(_x_px) - float(_printable_start)) * _twips_per_px))
+    if _snap:
+      _raw_twips = int(round(float(_raw_twips) / 180.0)) * 180
+    _result = max(0, min(_max_twips, _raw_twips))
+    return _result
 
   def _save_to_path(self, _path):
     # Write the document model to disk as RTF or UTF-8 plain text.

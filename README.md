@@ -19,9 +19,9 @@ this README!).
 
 ### Features
 
-* Classic menu bar (`File`, `Edit`, `Search`, `View`, `Format`, `Help`) and toolbars.
+* Classic menu bar (`File`, `Edit`, `Search`, `View`, `Format`, `Tools`, `Help`) and toolbars.
 * Text can be formatted using different fonts, sizes, styles, and colours.
-* Numbered and unnumbered lists, paragraph alignment, and indentation.
+* Numbered and unnumbered lists, paragraph alignment, indentation, and custom tab stops.
 * Undo/Redo and bidirectional Find & Replace.
 * Spell checker (GtkSpell 3).
 * Print and Print preview.
@@ -43,7 +43,8 @@ Paragraphs  can be formatted using left, centre, right, alignment or  fully
 justified, and can be numbered with configurable starting numbers and Roman
 or alphabetic styles using the format tool bar or the menu.
 
-`Format -> Font...`, `Format -> List...`, `Format -> Paragraph...`, `Format -> Page...`
+By default tab stops are every 0.5" but custom tab stops can be defined for
+each paragraph.  However, only left tabs are supported.
 
 #### Editing & Search
 
@@ -52,8 +53,6 @@ and  Paste preserve the formatting by default with an option to allow plain
 text to be pasted without any formatting.
 
 Find and replace support forward and backward searches.
-
-`Search -> Find`, `Search -> Find Next`, `Search -> Find Previous`, `Search -> Replace`
 
 #### File Handling & Printing
 
@@ -69,11 +68,11 @@ and orientation to be modified.
 
 #### Menus
 
-* **File** - `New` (`Ctrl+N`), `Open...` (`Ctrl+O`), `Save` (`Ctrl+S`), `Save As...` (`Ctrl+Shift+S`), `Print Preview...`, `Print...` (`Ctrl+P`), and `Quit` (`Ctrl+Q`).
+* **File** - `New` (`Ctrl+N`), `Open...` (`Ctrl+O`), `Save` (`Ctrl+S`), `Save As...` (`Ctrl+Shift+S`), `Print...` (`Ctrl+P`), and `Quit` (`Ctrl+Q`).
 * **Edit** - `Undo` (`Ctrl+Z`), `Redo` (`Ctrl+Y`), `Cut` (`Ctrl+X`), `Copy` (`Ctrl+C`), `Paste` (`Ctrl+V`), `Paste Unformatted` (`Ctrl+Shift+V`), and `Select All` (`Ctrl+A`).
 * **Search** - `Find...` (`Ctrl+F`), `Find Next` (`Ctrl+G`), `Find Previous` (`Ctrl+Shift+G`), and `Replace...` (`Ctrl+H`).
-* **View** - `Toolbar` and `Format Bar` visibility toggles.
-* **Format** - `Font...`, `List...`, `Paragraph...`, and `Page...` configuration dialogs.
+* **View** - `Toolbar`, `Format Bar` and `Ruler` toggles.
+* **Format** - `Font...`, `Paragraph...`, `Tabs...` and `Bullets and Numbering...` configuration dialogs.
 * **Tools** - `Spellcheck`, `Language` toggle spell checking and select language.
 * **Help** - `About` dialog displaying version and author details.
 
@@ -82,8 +81,8 @@ and orientation to be modified.
 Provides shortcuts to access file, printing, search, and editing functions.
 
 * **File** - `New`, `Open`, `Save`, `Print`
+* **Editing** - `Undo`, `Redo`, `Cut`, `Copy`, `Paste`,
 * **Search** - `Find`
-* **Editing** - `Cut`, `Copy`, `Paste`, `Undo`, `Redo`
 
 #### Formatting toolbar
 
@@ -91,9 +90,10 @@ Provides  shortcuts  that allow the user to modify the  font, list  format,
 attributes, indentation and alignment.
 
 * **Font** - `Font Family`,`Font Size` - Drop-down selectors for installed font families and point sizes (`8` to `72` pt).
-* **List** - Drop down selection for numbered and unnumbered list formats.
-* **Attributes** - `Bold`, `Italic`, `Underline`, `Text Colour` - Control text appearance.
-* **Indentation** - `Increase indent`, `Decrease Indent` - Modify paragraph indentation.
+* **List Style** - Drop down selection for numbered and unnumbered list formats.
+* **Spacing** - `Single`, `1.5`, `Double` - Line spacing.
+* **Attributes** - `Bold`, `Italic`, `Underline` - Control text appearance.
+* **Indentation** - `Decrease Indent`, `Increase indent` - Modify paragraph indentation.
 * **Alignment** - `Left`, `Centre`, `Right`, `Justify` - Change the text justification.
 * **Colour** - `Text Colour` - Change the text colour.
 

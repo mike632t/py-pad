@@ -152,18 +152,16 @@ Shall we start with the next steps on the to do list (or let me know if you spot
 - **Dialog Layout & Cross-Distro Alignment:**
   - [x] Updated **Format -> Paragraph...** (`_on_paragraph_dialog`) with two aligned columns (**Indentation** + **Alignment** `"Centre"` on the left, **Spacing** `Before`, `After`, and `Line spacing` on the right), delta-only updates across multi-paragraph selections, `520` px default width matched across **Font**, **Paragraph**, and **Bullets and Numbering** dialogs, and a custom right-aligned `_button_row` (`92` px Cancel/OK buttons) inside `_content` so the right edge of **OK** aligns flush with the right-hand controls across both Raspberry Pi OS and Debian.
 
+- **Bug Fix:**
+  - [X] Use live `self._model.margin_top` (converted from twips to 96-DPI pixels) and clamp scroll bounds in `_ensure_cursor_visible` so caret auto-scrolling tracks Page Setup margin changes accurately.
+
+- **Tab Stops & Interactive Ruler:**
+  - [X] Added per-paragraph `tab_stops` (`(position_twips, align)` for tabs across `_paragraph`, `_document_model`, internal copy/paste, and RTF serialization/deserialization (`\txN`, `\tqc`, `\tqr`, `\tqdec`).
+        Note - All tabs are treated as left tabs (a Gtk TextView limitation).
+  - [X] Added interactive horizontal ruler bar (`View -> Ruler`) with tab-alignment selector button, click-to-place, horizontal drag, right-click alignment cycling, and vertical drag tear-off removal.
+  - [X] Rendered custom tab stops in both the 96-DPI editor (`_build_tabs` / `_sync_view_from_model`) and 72-DPI Print / Print Preview (`_on_print`), and added `Format -> Tabs...` (`_on_tabs_dialog`).
 
 ## To Do
-
-- ** Text Highlighting:**
-  - [ ] Add bg_rgba attribute to _text_run (__init__, _clone, _same_style, _style_tuple) and update _document_model (_style_at, _apply_char_style, _insert_text) so highlight colours are sampled, applied, and preserved across typing and internal copy/paste.
-  - [ ] Convert self._button_highlight to a Gtk.MenuToolButton split dropdown (one-click quick-apply active highlight colour, preset colour swatch menu, **None / Clear Highlight**, and **Custom Colour...** opening Gtk.ColorChooserDialog with a **Clear Highlight** button) and apply Pango background_rgba tags in _sync_view_from_model (keeping list markers unhighlighted).
-  - [ ] Support \highlightN / \cbN (and \highlight0 / \cb0 / \plain resets) in \colortbl during RTF serialization and deserialization.
-  - [ ] Render run highlight background colours during Print and Print Preview (_on_print / _on_draw_page).
-
-- **Tabs Tabs tops and a Tab bar:**
-  - [ ] Tab stops
-  - [ ] Tab bar below formatting toolbar showing tap positions
 
 - **Nested Tables:**
   - [ ] Parse, serialize, and display nested tables with and without borders
@@ -175,6 +173,12 @@ Shall we start with the next steps on the to do list (or let me know if you spot
 
 - **Headers, footers, and explicit `\page` breaks:**
   - [ ] Parse, serialize, and paginate RTF headers, footers, and hard page breaks across editor view and print/preview output.
+
+- ** Text Highlighting:**
+  - [ ] Add bg_rgba attribute to _text_run (__init__, _clone, _same_style, _style_tuple) and update _document_model (_style_at, _apply_char_style, _insert_text) so highlight colours are sampled, applied, and preserved across typing and internal copy/paste.
+  - [ ] Convert self._button_highlight to a Gtk.MenuToolButton split dropdown (one-click quick-apply active highlight colour, preset colour swatch menu, **None / Clear Highlight**, and **Custom Colour...** opening Gtk.ColorChooserDialog with a **Clear Highlight** button) and apply Pango background_rgba tags in _sync_view_from_model (keeping list markers unhighlighted).
+  - [ ] Support \highlightN / \cbN (and \highlight0 / \cb0 / \plain resets) in \colortbl during RTF serialization and deserialization.
+  - [ ] Render run highlight background colours during Print and Print Preview (_on_print / _on_draw_page).
 
 - **Images:**
   - [ ] Copy/paste image?
