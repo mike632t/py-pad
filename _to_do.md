@@ -161,11 +161,18 @@ Shall we start with the next steps on the to do list (or let me know if you spot
   - [X] Added interactive horizontal ruler bar (`View -> Ruler`) with tab-alignment selector button, click-to-place, horizontal drag, right-click alignment cycling, and vertical drag tear-off removal.
   - [X] Rendered custom tab stops in both the 96-DPI editor (`_build_tabs` / `_sync_view_from_model`) and 72-DPI Print / Print Preview (`_on_print`), and added `Format -> Tabs...` (`_on_tabs_dialog`).
 
+- **Toolbar:**
+  - [ ] Update font from cursor position.  Don't display font name if is is unknown.
+  - [ ] Added predefined styles (Normal, Heading 1, Heading 2, Heading 3, Title, SubTitle, Quote, Code , and List) - defining the including font, font size, line spacing, indentation, numbering, attributes (bold italic underline), and tab stops for each.
+
+
 ## To Do
 
-- **Nested Tables:**
-  - [ ] Parse, serialize, and display nested tables with and without borders
-  - [ ] Cell formatting (shading and borders).
+- **Bullets and Numbering:**
+  - [ ] Increase negative margin from -0.25 to -0.75 ?  Investigate Wordpad behaviour with numbered paragraphs.
+
+- **Ruler:**
+  - [ ] Add indent markers.
 
 - **Pagination Alignment** *(before Page Breaks & Headers/Footers)*:
   - [ ] Set `cairo.HintMetrics.OFF` on `Gtk.TextView`'s `Pango.Context` so screen line heights and wrapping match 72-DPI print metrics without integer-pixel drift.
@@ -173,6 +180,10 @@ Shall we start with the next steps on the to do list (or let me know if you spot
 
 - **Headers, footers, and explicit `\page` breaks:**
   - [ ] Parse, serialize, and paginate RTF headers, footers, and hard page breaks across editor view and print/preview output.
+
+- **Nested Tables:**
+  - [ ] Parse, serialize, and display nested tables with and without borders
+  - [ ] Cell formatting (shading and borders).
 
 - ** Text Highlighting:**
   - [ ] Add bg_rgba attribute to _text_run (__init__, _clone, _same_style, _style_tuple) and update _document_model (_style_at, _apply_char_style, _insert_text) so highlight colours are sampled, applied, and preserved across typing and internal copy/paste.
