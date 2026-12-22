@@ -96,6 +96,7 @@
 #                    - Additional  styles can be defined in a document  and
 #                      any styles are stored with each document when it  is
 #                      saved - MT
+#                    - Users can now create, modify and delete styles - MT
 #
 #  To Do:            -
 #
@@ -106,7 +107,7 @@ import re
 import gi
 
 NAME = "py-pad"
-VERSION = "0.10.0050"
+VERSION = "0.10.0052"
 DATE = "19 Dec 26"
 AUTHOR = "MT"
 
@@ -132,53 +133,53 @@ PARAGRAPH_STYLES = [
     "space_before": 0, "space_after": 0, "line_spacing": 240,
     "keep_next": False, "list_style": "none", "tab_stops": [],
     "font": "Sans", "size": 11.0, "bold": False, "italic": False, "underline": False, "rgba": None
-  }),
-  ("List", {
-    "style_id": 1, "next_style": "List",
-    "align": "left", "left_indent": 0, "first_indent": 0, "right_indent": 0,
-    "space_before": 0, "space_after": 60, "line_spacing": 240,
-    "keep_next": False, "list_style": "bullet", "tab_stops": [],
-    "font": "Sans", "size": 11.0, "bold": False, "italic": False, "underline": False, "rgba": None
-  }),
-  ("Title", {
-    "style_id": 2, "next_style": "Normal",
-    "align": "left", "left_indent": 0, "first_indent": 0, "right_indent": 0,
-    "space_before": 0, "space_after": 120, "line_spacing": 240,
-    "keep_next": True, "list_style": "none", "tab_stops": [],
-    "font": "Sans", "size": 24.0, "bold": False, "italic": False, "underline": False, "rgba": None
-  }),
-  ("Sub-title", {
-    "style_id": 3, "next_style": "Normal",
-    "align": "left", "left_indent": 0, "first_indent": 0, "right_indent": 0,
-    "space_before": 0, "space_after": 160, "line_spacing": 240,
-    "keep_next": True, "list_style": "none", "tab_stops": [],
-    "font": "Sans", "size": 12.0, "bold": False, "italic": True, "underline": False,
-    "rgba": (0.3490, 0.3490, 0.3490, 1.0)
-  }),
-  ("Section Title", {
-    "style_id": 4, "next_style": "Normal",
-    "align": "left", "left_indent": 0, "first_indent": 0, "right_indent": 0,
-    "space_before": 0, "space_after": 160, "line_spacing": 240,
-    "keep_next": True, "list_style": "none", "tab_stops": [],
-    "font": "Sans", "size": 11.0, "bold": False, "italic": True, "underline": False,
-    "rgba": (0.3490, 0.3490, 0.3490, 1.0)
-  }),
-  ("Quote", {
-    "style_id": 5, "next_style": "Normal",
-    "align": "center", "left_indent": 720, "first_indent": 0, "right_indent": 720,
-    "space_before": 120, "space_after": 120, "line_spacing": 276,
-    "keep_next": False, "list_style": "none", "tab_stops": [],
-    "font": "Sans", "size": 11.0, "bold": False, "italic": True, "underline": False,
-    "rgba": (0.2510, 0.2510, 0.2510, 1.0)
-  }),
-  ("Code", {
-    "style_id": 6, "next_style": "Code",
-    "align": "left", "left_indent": 360, "first_indent": 0, "right_indent": 0,
-    "space_before": 80, "space_after": 80, "line_spacing": 240,
-    "keep_next": False, "list_style": "none",
-    "tab_stops": [(720, "left"), (1440, "left"), (2160, "left"), (2880, "left")],
-    "font": "Monospace", "size": 10.0, "bold": False, "italic": False, "underline": False, "rgba": None
   })
+#   ("List", {
+#     "style_id": 1, "next_style": "List",
+#     "align": "left", "left_indent": 0, "first_indent": 0, "right_indent": 0,
+#     "space_before": 0, "space_after": 60, "line_spacing": 240,
+#     "keep_next": False, "list_style": "bullet", "tab_stops": [],
+#     "font": "Sans", "size": 11.0, "bold": False, "italic": False, "underline": False, "rgba": None
+#   }),
+#   ("Title", {
+#     "style_id": 2, "next_style": "Normal",
+#     "align": "left", "left_indent": 0, "first_indent": 0, "right_indent": 0,
+#     "space_before": 0, "space_after": 120, "line_spacing": 240,
+#     "keep_next": True, "list_style": "none", "tab_stops": [],
+#     "font": "Sans", "size": 24.0, "bold": False, "italic": False, "underline": False, "rgba": None
+#   }),
+#   ("Sub-title", {
+#     "style_id": 3, "next_style": "Normal",
+#     "align": "left", "left_indent": 0, "first_indent": 0, "right_indent": 0,
+#     "space_before": 0, "space_after": 160, "line_spacing": 240,
+#     "keep_next": True, "list_style": "none", "tab_stops": [],
+#     "font": "Sans", "size": 12.0, "bold": False, "italic": True, "underline": False,
+#     "rgba": (0.3490, 0.3490, 0.3490, 1.0)
+#   }),
+#   ("Section Title", {
+#     "style_id": 4, "next_style": "Normal",
+#     "align": "left", "left_indent": 0, "first_indent": 0, "right_indent": 0,
+#     "space_before": 0, "space_after": 160, "line_spacing": 240,
+#     "keep_next": True, "list_style": "none", "tab_stops": [],
+#     "font": "Sans", "size": 11.0, "bold": False, "italic": True, "underline": False,
+#     "rgba": (0.3490, 0.3490, 0.3490, 1.0)
+#   }),
+#   ("Quote", {
+#     "style_id": 5, "next_style": "Normal",
+#     "align": "center", "left_indent": 720, "first_indent": 0, "right_indent": 720,
+#     "space_before": 120, "space_after": 120, "line_spacing": 276,
+#     "keep_next": False, "list_style": "none", "tab_stops": [],
+#     "font": "Sans", "size": 11.0, "bold": False, "italic": True, "underline": False,
+#     "rgba": (0.2510, 0.2510, 0.2510, 1.0)
+#   }),
+#   ("Code", {
+#     "style_id": 6, "next_style": "Code",
+#     "align": "left", "left_indent": 360, "first_indent": 0, "right_indent": 0,
+#     "space_before": 80, "space_after": 80, "line_spacing": 240,
+#     "keep_next": False, "list_style": "none",
+#     "tab_stops": [(720, "left"), (1440, "left"), (2160, "left"), (2880, "left")],
+#     "font": "Monospace", "size": 10.0, "bold": False, "italic": False, "underline": False, "rgba": None
+#   })
 ]
 
 gi.require_version("PangoCairo", "1.0")
@@ -318,7 +319,7 @@ class _paragraph(object):
     self.list_start = int(_list_start)  # Starting sequence number for ordered list blocks.
     self.runs = list(_runs) if _runs is not None else []  # Ordered list of _text_run instances.
     _raw_left = _left_indent if _left_indent is not None else _style_def.get("left_indent", 0)
-    _min_left = -360 if self.list_style != "none" else 0
+    _min_left = -720 if self.list_style != "none" else 0
     self.left_indent = max(_min_left, int(_raw_left))  # User left paragraph indent in twips.
     _raw_first = _first_indent if _first_indent is not None else _style_def.get("first_indent", 0)
     self.first_indent = int(_raw_first)  # User first-line indent offset in twips (signed).
@@ -433,7 +434,7 @@ class _document_model(object):
     return _result
 
   def _apply_named_style(self, _start_para, _end_para, _style_name):
-    #  Apply a named paragraph style from self.styles across paragraphs [_start_para.._end_para].
+    # Apply a named paragraph style from self.styles across paragraphs [_start_para.._end_para].
     if _start_para > _end_para:
       _start_para, _end_para = _end_para, _start_para
     _style_props = {}
@@ -445,11 +446,13 @@ class _document_model(object):
         _style_props = _entry_props
         _found = True
       _index += 1
+    _new_list_style = _style_props.get("list_style", "none")  # Read target list style from style definition.
     _p_idx = _start_para
     while _p_idx <= _end_para:
       if 0 <= _p_idx < len(self.paragraphs):
         _old_para = self.paragraphs[_p_idx]
         _plain = _old_para._plain_text()
+        _preserved_start = _old_para.list_start if _old_para.list_style == _new_list_style else 1
         _styled_run = _text_run(
           _plain,
           _style_props.get("font", self.default_font),
@@ -458,12 +461,13 @@ class _document_model(object):
           bool(_style_props.get("italic", False)),
           bool(_style_props.get("underline", False)),
           _style_props.get("rgba", None),
-          "normal", "", False, False
+          "normal", "", False,
+          bool(_style_props.get("strike", False))  # Apply style's strikethrough flag to paragraph run.
         )
         _new_para = _paragraph(
           _align=_style_props.get("align", "left"),
-          _list_style=_style_props.get("list_style", "none"),
-          _list_start=1,
+          _list_style=_new_list_style,
+          _list_start=_preserved_start,
           _runs=[_styled_run],
           _left_indent=_style_props.get("left_indent", 0),
           _first_indent=_style_props.get("first_indent", 0),
@@ -524,7 +528,7 @@ class _document_model(object):
           _para.list_start = max(1, int(_list_start))
         if _left_indent is not None:
           # Store user left indentation in twips (allowing down to -360 on list paragraphs).
-          _min_left = -360 if _para.list_style != "none" else 0
+          _min_left = -720 if _para.list_style != "none" else 0
           _para.left_indent = max(_min_left, int(_left_indent))
         if _first_indent is not None:
           # Store signed user first-line indentation offset in twips.
@@ -959,8 +963,9 @@ class _document_model(object):
             bool(_named_props.get("italic", False)),
             bool(_named_props.get("underline", False)),
             _named_props.get("rgba", None),
-            "normal", "", False, False
-          )  # Build character run template from the empty paragraph's named style.
+            "normal", "", False,
+            bool(_named_props.get("strike", False))  # Inherit strikethrough when typing into empty styled line.
+          )
         else:
           # Inherit character style from the nearest preceding non-empty paragraph when unstyled.
           _previous_index = _para_index - 1
@@ -1216,7 +1221,7 @@ class _document_window(Gtk.Window):
     _para = self._model.paragraphs[-1]  # Target the currently active paragraph in the model.
     _para.align = _state["align"]  # Sync paragraph alignment from active RTF state.
     if _para.list_style != "none":
-      _para.left_indent = max(-360, int(_state.get("left_indent", 720)) - 720)
+      _para.left_indent = max(-720, int(_state.get("left_indent", 720)) - 720)
       _para.first_indent = int(_state.get("first_indent", -360)) + 360
     else:
       _para.left_indent = max(0, int(_state.get("left_indent", 0)))
@@ -1403,7 +1408,7 @@ class _document_window(Gtk.Window):
       _state["left_indent"] = _val  # Set paragraph left indent in twips.
       _para = self._model.paragraphs[-1]
       if _para.list_style != "none":
-        _para.left_indent = max(-360, _val - 720)  # Subtract base 720-twip list margin.
+        _para.left_indent = max(-720, _val - 720)  # Subtract base 720-twip list margin.
       else:
         _para.left_indent = max(0, _val)  # Apply left indent directly on empty or non-list paragraphs.
     elif _word == "fi" and _val is not None:
@@ -1582,6 +1587,14 @@ class _document_window(Gtk.Window):
         _parts.append("\\sl" + format(_line_sp, "d") + "\\slmult1")
       if _props.get("keep_next", False):
         _parts.append("\\keepn")
+      _style_list = _props.get("list_style", "none")  # Emit list type tag when style defines a bulleted/numbered list.
+      if _style_list != "none":
+        _pn_style_tag = {
+          "bullet": "\\pnlvlblt", "dec": "\\pnlvlbody\\pndec",
+          "lcltr": "\\pnlvlbody\\pnlcltr", "ucltr": "\\pnlvlbody\\pnucltr",
+          "lcrm": "\\pnlvlbody\\pnlcrm", "ucrm": "\\pnlvlbody\\pnucrm"
+        }.get(_style_list, "\\pnlvlbody\\pndec")
+        _parts.append(_pn_style_tag)
       for _stop_twips, _stop_align in _props.get("tab_stops", []):
         _parts.append("\\tx" + format(int(_stop_twips), "d"))
       _font_idx = _register_font(_props.get("font", self._model.default_font))
@@ -1594,11 +1607,244 @@ class _document_window(Gtk.Window):
         _parts.append("\\i")
       if _props.get("underline", False):
         _parts.append("\\ul")
+      if _props.get("strike", False):
+        _parts.append("\\strike")  # Emit RTF strikethrough control word when enabled in style.
       if _color_idx > 0:
         _parts.append("\\cf" + format(_color_idx, "d"))
       _parts.append(" " + self._escape_rtf_text(_style_name) + ";}")
       _entries.append("".join(_parts))
     _result = "{\\stylesheet" + "".join(_entries) + "}"
+    return _result
+
+  def _build_style_font_tab(self, _notebook):
+    #  Build the Font page of the Style dialog and return its widget dictionary.
+    _grid = Gtk.Grid()  # Arrange font, size, attributes, and colour controls in a clean two-column grid.
+    _grid.set_row_spacing(10)
+    _grid.set_column_spacing(12)
+    _grid.set_margin_top(12)
+    _grid.set_margin_bottom(12)
+    _grid.set_margin_start(12)
+    _grid.set_margin_end(12)
+
+    _font_combo = Gtk.ComboBoxText()  # Populate font family dropdown matching the formatting toolbar list.
+    _font_model = self._font_combo.get_model()  # Reuse the filtered font list already built for the toolbar.
+    for _row in _font_model:
+      _font_combo.append_text(_row[0])  # Copy each visible font family name into the dialog dropdown.
+    _font_combo.set_hexpand(True)
+
+    _size_spin = Gtk.SpinButton.new_with_range(6.0, 144.0, 1.0)  # Point size spinbutton (6 pt to 144 pt).
+    _size_spin.set_digits(1)  # Allow half-point precision matching RTF \fsN half-point sizes.
+
+    _attr_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)  # Container for inline style toggles.
+    _bold_check = Gtk.CheckButton.new_with_label("Bold")  # Toggle bold font weight.
+    _italic_check = Gtk.CheckButton.new_with_label("Italic")  # Toggle italic slant.
+    _underline_check = Gtk.CheckButton.new_with_label("Underline")  # Toggle single underline.
+    _strike_check = Gtk.CheckButton.new_with_label("Strikethrough")  # Toggle horizontal strikethrough line.
+    _attr_box.pack_start(_bold_check, False, False, 0)
+    _attr_box.pack_start(_italic_check, False, False, 0)
+    _attr_box.pack_start(_underline_check, False, False, 0)
+    _attr_box.pack_start(_strike_check, False, False, 0)
+
+    _color_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)  # Colour picker + Automatic colour reset.
+    _color_btn = Gtk.ColorButton()  # Open standard GTK colour chooser when custom colour is enabled.
+    _auto_color_check = Gtk.CheckButton.new_with_label("Automatic (default black)")  # Use rgba=None when checked.
+
+    def _on_auto_color_toggled(_btn):
+      #  Disable colour picker button when Automatic colour is checked.
+      _color_btn.set_sensitive(not _btn.get_active())  # Lock custom colour swatch while Automatic is active.
+      _done = None
+      return _done
+
+    _auto_color_check.connect("toggled", _on_auto_color_toggled)
+    _color_row.pack_start(_color_btn, False, False, 0)
+    _color_row.pack_start(_auto_color_check, False, False, 0)
+
+    _grid.attach(Gtk.Label(label="Font:", xalign=0.0), 0, 0, 1, 1)
+    _grid.attach(_font_combo, 1, 0, 1, 1)
+    _grid.attach(Gtk.Label(label="Size (pt):", xalign=0.0), 0, 1, 1, 1)
+    _grid.attach(_size_spin, 1, 1, 1, 1)
+    _grid.attach(Gtk.Label(label="Style:", xalign=0.0), 0, 2, 1, 1)
+    _grid.attach(_attr_box, 1, 2, 1, 1)
+    _grid.attach(Gtk.Label(label="Colour:", xalign=0.0), 0, 3, 1, 1)
+    _grid.attach(_color_row, 1, 3, 1, 1)
+
+    _notebook.append_page(_grid, Gtk.Label(label="Font"))  # Attach Font tab as the first notebook page.
+    _result = {
+      "font_combo": _font_combo,
+      "size_spin": _size_spin,
+      "bold_check": _bold_check,
+      "italic_check": _italic_check,
+      "underline_check": _underline_check,
+      "strike_check": _strike_check,
+      "color_btn": _color_btn,
+      "auto_color_check": _auto_color_check
+    }  # Return widget handles keyed by role for loading and saving style properties.
+    return _result
+
+  def _build_style_list_tabs_tab(self, _notebook):
+    #  Build the List & Tabs page of the Modify Style dialog modeled on Format -> Tabs.
+    _vbox = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+    _vbox.set_margin_top(12)
+    _vbox.set_margin_bottom(12)
+    _vbox.set_margin_start(12)
+    _vbox.set_margin_end(12)
+
+    _list_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)  # List style dropdown row.
+    _list_row.pack_start(Gtk.Label(label="List style:", xalign=0.0), False, False, 0)
+    _list_combo = self._build_list_style_combo()
+    _list_combo.set_size_request(130, -1)
+    _list_row.pack_start(_list_combo, False, False, 0)
+    _vbox.pack_start(_list_row, False, False, 0)
+
+    _columns = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=16)  # Left list + right Position/Buttons.
+    _vbox.pack_start(_columns, True, True, 0)
+
+    _scrolled = Gtk.ScrolledWindow()
+    _scrolled.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+    _scrolled.set_shadow_type(Gtk.ShadowType.IN)
+    _scrolled.set_size_request(180, 110)
+    _tab_listbox = Gtk.ListBox()
+    _tab_listbox.set_selection_mode(Gtk.SelectionMode.SINGLE)
+    _scrolled.add(_tab_listbox)
+    _columns.pack_start(_scrolled, False, False, 0)
+
+    _right_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+    _pos_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+    _pos_row.pack_start(Gtk.Label(label="Tab position (in):", xalign=0.0), False, False, 0)
+    _max_in = round(max(1.0, float(self._model.paper_width - self._model.margin_left - self._model.margin_right) / 1440.0), 4)
+    _pos_spin = Gtk.SpinButton(adjustment=Gtk.Adjustment(0.5, 0.0, _max_in, 0.125, 0.5), climb_rate=0.125, digits=4)
+    _pos_row.pack_start(_pos_spin, True, True, 0)
+    _right_box.pack_start(_pos_row, False, False, 0)
+
+    _btn_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+    _add_btn = Gtk.Button(label="Add")
+    _del_btn = Gtk.Button(label="Delete")
+    _btn_row.pack_start(_add_btn, False, False, 0)
+    _btn_row.pack_start(_del_btn, False, False, 0)
+    _right_box.pack_start(_btn_row, False, False, 0)
+    _columns.pack_start(_right_box, True, True, 0)
+
+    _working_stops = []  # Mutable list of (twips, align) pairs synced with _tab_listbox.
+
+    def _tab_sort_key(_stop_pair):
+      # Return twips offset for sorting tab stops ascending.
+      _pos_val = _stop_pair[0]
+      return _pos_val
+
+    def _rebuild_rows():
+      # Rebuild ListBox rows from _working_stops.
+      _working_stops.sort(key=_tab_sort_key)
+      for _child in _tab_listbox.get_children():
+        _tab_listbox.remove(_child)
+      for _stop_twips, _stop_align in _working_stops:
+        _row = Gtk.ListBoxRow()
+        _row._stop_data = (_stop_twips, _stop_align)
+        _lbl = Gtk.Label(label=format(float(_stop_twips) / 1440.0, ".4f") + " in", xalign=0.0)
+        _lbl.set_margin_start(6)
+        _lbl.set_margin_top(2)
+        _lbl.set_margin_bottom(2)
+        _row.add(_lbl)
+        _tab_listbox.add(_row)
+      _tab_listbox.show_all()
+      _done = None
+      return _done
+
+    def _on_add(_btn):
+      # Insert or replace a Left tab stop in _working_stops from _pos_spin.
+      _new_twips = max(0, int(round(_pos_spin.get_value() * 1440.0)))
+      _filtered = [(_p, _a) for (_p, _a) in _working_stops if _p != _new_twips]
+      del _working_stops[:]
+      _working_stops.extend(_filtered)
+      _working_stops.append((_new_twips, "left"))
+      _rebuild_rows()
+      _done = None
+      return _done
+
+    def _on_delete(_btn):
+      # Remove the selected tab stop row from _working_stops.
+      _sel = _tab_listbox.get_selected_row()
+      if _sel is not None and getattr(_sel, "_stop_data", None) is not None:
+        _rem_twips = _sel._stop_data[0]
+        _filtered = [(_p, _a) for (_p, _a) in _working_stops if _p != _rem_twips]
+        del _working_stops[:]
+        _working_stops.extend(_filtered)
+        _rebuild_rows()
+      _done = None
+      return _done
+
+    _add_btn.connect("clicked", _on_add)
+    _del_btn.connect("clicked", _on_delete)
+    _notebook.append_page(_vbox, Gtk.Label(label="List & Tabs"))
+    _result = {
+      "list_combo": _list_combo,
+      "working_stops": _working_stops,
+      "rebuild_rows": _rebuild_rows
+    }
+    return _result
+
+  def _build_style_para_tab(self, _notebook):
+    #  Build the Paragraph page of the Modify Style dialog and return its widget dictionary.
+    _grid = Gtk.Grid()  # Match the two-column layout of Format -> Paragraph.
+    _grid.set_row_spacing(8)
+    _grid.set_column_spacing(10)
+    _grid.set_margin_top(12)
+    _grid.set_margin_bottom(12)
+    _grid.set_margin_start(12)
+    _grid.set_margin_end(12)
+
+    _indent_hdr = Gtk.Label(xalign=0.0)
+    _indent_hdr.set_markup("<b>Indentation (inches)</b>")
+    _spacing_hdr = Gtk.Label(xalign=0.0)
+    _spacing_hdr.set_markup("<b>Spacing (points)</b>")
+    _grid.attach(_indent_hdr, 0, 0, 2, 1)
+    _grid.attach(_spacing_hdr, 3, 0, 2, 1)
+
+    _spacer = Gtk.Box()
+    _spacer.set_hexpand(True)
+    _grid.attach(_spacer, 2, 0, 1, 5)
+
+    _left_spin = Gtk.SpinButton(adjustment=Gtk.Adjustment(0.0, -0.5, 5.0, 0.05, 0.25), climb_rate=0.05, digits=2)
+    _right_spin = Gtk.SpinButton(adjustment=Gtk.Adjustment(0.0, 0.0, 5.0, 0.05, 0.25), climb_rate=0.05, digits=2)
+    _first_spin = Gtk.SpinButton(adjustment=Gtk.Adjustment(0.0, -5.0, 5.0, 0.05, 0.25), climb_rate=0.05, digits=2)
+    _align_combo = Gtk.ComboBoxText()
+    for _code, _text in [("left", "Left"), ("center", "Centre"), ("right", "Right"), ("justify", "Justified")]:
+      _align_combo.append(_code, _text)
+
+    _before_spin = Gtk.SpinButton(adjustment=Gtk.Adjustment(0, 0, 144, 1, 6), climb_rate=1.0, digits=0)
+    _after_spin = Gtk.SpinButton(adjustment=Gtk.Adjustment(0, 0, 144, 1, 6), climb_rate=1.0, digits=0)
+    _line_combo = Gtk.ComboBoxText()
+    for _code, _label in [("240", "1.0"), ("276", "1.15"), ("360", "1.5"), ("480", "2.0")]:
+      _line_combo.append(_code, _label)
+    _keep_next_check = Gtk.CheckButton.new_with_label("Keep with next")
+
+    _grid.attach(Gtk.Label(label="Left:", xalign=0.0), 0, 1, 1, 1)
+    _grid.attach(_left_spin, 1, 1, 1, 1)
+    _grid.attach(Gtk.Label(label="Right:", xalign=0.0), 0, 2, 1, 1)
+    _grid.attach(_right_spin, 1, 2, 1, 1)
+    _grid.attach(Gtk.Label(label="First line:", xalign=0.0), 0, 3, 1, 1)
+    _grid.attach(_first_spin, 1, 3, 1, 1)
+    _grid.attach(Gtk.Label(label="Alignment:", xalign=0.0), 0, 4, 1, 1)
+    _grid.attach(_align_combo, 1, 4, 1, 1)
+
+    _grid.attach(Gtk.Label(label="Before:", xalign=0.0), 3, 1, 1, 1)
+    _grid.attach(_before_spin, 4, 1, 1, 1)
+    _grid.attach(Gtk.Label(label="After:", xalign=0.0), 3, 2, 1, 1)
+    _grid.attach(_after_spin, 4, 2, 1, 1)
+    _grid.attach(Gtk.Label(label="Line spacing:", xalign=0.0), 3, 3, 1, 1)
+    _grid.attach(_line_combo, 4, 3, 1, 1)
+    _grid.attach(_keep_next_check, 3, 4, 2, 1)
+
+    _notebook.append_page(_grid, Gtk.Label(label="Paragraph"))
+    _result = {
+      "left_spin": _left_spin,
+      "right_spin": _right_spin,
+      "first_spin": _first_spin,
+      "align_combo": _align_combo,
+      "before_spin": _before_spin,
+      "after_spin": _after_spin,
+      "line_combo": _line_combo,
+      "keep_next_check": _keep_next_check
+    }
     return _result
 
   def _build_tabs(self, _para, _is_list, _dpi=96.0):
@@ -1639,6 +1885,166 @@ class _document_window(Gtk.Window):
     _result = _tab_array
     return _tab_array
 
+#   def _commit_modified_style(self, _chosen_idx, _font_widgets, _para_widgets, _tabs_widgets, _start_pos, _end_pos):
+#     #  Save edited dialog settings into self._model.styles and re-apply to matching paragraphs.
+#     _style_name, _old_props = self._model.styles[_chosen_idx]
+#     self._model._push_undo(_start_pos)  # Snapshot document before updating style across paragraphs.
+
+#     _chosen_font = _font_widgets["font_combo"].get_active_text() or _old_props.get("font", self._model.default_font)
+#     _chosen_size = round(float(_font_widgets["size_spin"].get_value()), 1)
+#     if _font_widgets["auto_color_check"].get_active():
+#       _chosen_rgba = None
+#     else:
+#       _col = _font_widgets["color_btn"].get_rgba()
+#       _chosen_rgba = (round(_col.red, 4), round(_col.green, 4), round(_col.blue, 4), round(_col.alpha, 4))
+
+#     _list_iter = _tabs_widgets["list_combo"].get_active_iter()
+#     _list_code = (
+#       _tabs_widgets["list_combo"].get_model().get_value(_list_iter, 0)
+#       if _list_iter is not None
+#       else "none"
+#     )
+
+#     _updated_props = dict(_old_props)  # Preserve hidden metadata such as style_id and next_style.
+#     _updated_props["font"] = _chosen_font
+#     _updated_props["size"] = _chosen_size
+#     _updated_props["bold"] = bool(_font_widgets["bold_check"].get_active())
+#     _updated_props["italic"] = bool(_font_widgets["italic_check"].get_active())
+#     _updated_props["underline"] = bool(_font_widgets["underline_check"].get_active())
+#     _updated_props["rgba"] = _chosen_rgba
+#     _updated_props["left_indent"] = max(0, int(round(_para_widgets["left_spin"].get_value() * 1440.0)))
+#     _updated_props["right_indent"] = max(0, int(round(_para_widgets["right_spin"].get_value() * 1440.0)))
+#     _updated_props["first_indent"] = int(round(_para_widgets["first_spin"].get_value() * 1440.0))
+#     _updated_props["align"] = _para_widgets["align_combo"].get_active_id() or "left"
+#     _updated_props["space_before"] = max(0, int(round(_para_widgets["before_spin"].get_value() * 20.0)))
+#     _updated_props["space_after"] = max(0, int(round(_para_widgets["after_spin"].get_value() * 20.0)))
+#     _updated_props["line_spacing"] = max(240, int(_para_widgets["line_combo"].get_active_id() or "240"))
+#     _updated_props["keep_next"] = bool(_para_widgets["keep_next_check"].get_active())
+#     _updated_props["list_style"] = _list_code
+#     _updated_props["tab_stops"] = list(_tabs_widgets["working_stops"])
+#     self._model.styles[_chosen_idx] = (_style_name, _updated_props)
+
+#     if _style_name == DEFAULT_STYLE:
+#       self._model.default_font = _chosen_font  # Keep document default font aligned with Normal.
+#       self._model.default_size = _chosen_size  # Keep document default point size aligned with Normal.
+
+#     # Re-apply updated style across all paragraphs using _style_name (and active selection if unstyled).
+#     _p_idx = 0
+#     while _p_idx < len(self._model.paragraphs):
+#       _para = self._model.paragraphs[_p_idx]
+#       _in_selection = (_start_pos[0] <= _p_idx <= _end_pos[0])
+#       if _para.style_name == _style_name or (_in_selection and _para.style_name is None):
+#         self._model._apply_named_style(_p_idx, _p_idx, _style_name)
+#       _p_idx += 1
+
+#     self._pending_style = None
+#     self._pending_style_is_named = False
+#     _bound_pos = _end_pos if _start_pos != _end_pos else None
+#     self._sync_view_from_model(_start_pos, _bound_pos)
+#     self._textview.grab_focus()
+#     _result = None
+#     return _result
+
+  def _commit_style_dialog(self, _working_styles, _deleted_names, _sel_idx, _new_name, _orig_para_style, _font_widgets, _para_widgets, _tabs_widgets, _start_pos, _end_pos):
+    # Commit modified, newly created, or deleted styles into self._model.styles and update the document.
+    self._model._push_undo(_start_pos)  # Snapshot document before applying style updates.
+    _chosen_font = _font_widgets["font_combo"].get_active_text() or self._model.default_font  # Read chosen font.
+    _chosen_size = round(float(_font_widgets["size_spin"].get_value()), 1)  # Read chosen point size.
+    if _font_widgets["auto_color_check"].get_active():
+      _chosen_rgba = None  # Use automatic default black colour when checked.
+    else:
+      _col = _font_widgets["color_btn"].get_rgba()
+      _chosen_rgba = (round(_col.red, 4), round(_col.green, 4), round(_col.blue, 4), round(_col.alpha, 4))
+
+    _list_iter = _tabs_widgets["list_combo"].get_active_iter()
+    _list_code = (
+      _tabs_widgets["list_combo"].get_model().get_value(_list_iter, 0)
+      if _list_iter is not None
+      else "none"
+    )  # Read selected list style code from List & Tabs page.
+
+    _is_new = (_sel_idx == len(_working_styles))
+    _target_name = None
+    if _is_new:
+      _max_id = -1
+      for _entry_name, _entry_props in _working_styles:
+        _entry_id = int(_entry_props.get("style_id", 0))
+        if _entry_id > _max_id:
+          _max_id = _entry_id  # Assign next free RTF \sN identifier.
+      _parent_style = _orig_para_style if (_orig_para_style and _orig_para_style not in _deleted_names) else None
+      _base_props = {
+        "style_id": _max_id + 1,
+        "next_style": DEFAULT_STYLE,
+        "based_on": _parent_style
+      }  # Initialize metadata for the newly created style, inheriting original paragraph style if defined.
+      _target_name = _new_name
+    elif 0 <= _sel_idx < len(_working_styles):
+      _target_name, _old_props = _working_styles[_sel_idx]
+      _base_props = dict(_old_props)  # Preserve existing style_id, next_style, and based_on metadata.
+    else:
+      _base_props = None
+
+    if _base_props is not None and _target_name is not None:
+      _base_props["font"] = _chosen_font  # Save font family name.
+      _base_props["size"] = _chosen_size  # Save font size in points.
+      _base_props["bold"] = bool(_font_widgets["bold_check"].get_active())  # Save bold flag.
+      _base_props["italic"] = bool(_font_widgets["italic_check"].get_active())  # Save italic flag.
+      _base_props["underline"] = bool(_font_widgets["underline_check"].get_active())  # Save underline flag.
+      _base_props["strike"] = bool(_font_widgets["strike_check"].get_active())  # Save strikethrough flag.
+      _base_props["rgba"] = _chosen_rgba  # Save foreground RGBA tuple or None.
+      _min_left_twips = -720 if _list_code != "none" else 0
+      _base_props["left_indent"] = max(_min_left_twips, int(round(_para_widgets["left_spin"].get_value() * 1440.0)))
+      _base_props["right_indent"] = max(0, int(round(_para_widgets["right_spin"].get_value() * 1440.0)))
+      _base_props["first_indent"] = int(round(_para_widgets["first_spin"].get_value() * 1440.0))
+      _base_props["align"] = _para_widgets["align_combo"].get_active_id() or "left"
+      _base_props["space_before"] = max(0, int(round(_para_widgets["before_spin"].get_value() * 20.0)))
+      _base_props["space_after"] = max(0, int(round(_para_widgets["after_spin"].get_value() * 20.0)))
+      _base_props["line_spacing"] = max(240, int(_para_widgets["line_combo"].get_active_id() or "240"))
+      _base_props["keep_next"] = bool(_para_widgets["keep_next_check"].get_active())
+      _base_props["list_style"] = _list_code
+      _base_props["tab_stops"] = list(_tabs_widgets["working_stops"])
+      if _is_new:
+        _working_styles.append((_target_name, _base_props))  # Append newly created style to working list.
+      else:
+        _working_styles[_sel_idx] = (_target_name, _base_props)  # Update modified style in place.
+
+    # Clean up any references to deleted styles in remaining style metadata.
+    if _deleted_names:
+      _idx = 0
+      while _idx < len(_working_styles):
+        _s_name, _s_props = _working_styles[_idx]
+        if _s_props.get("next_style") in _deleted_names:
+          _s_props["next_style"] = DEFAULT_STYLE  # Reset broken next_style target back to Normal.
+        if _s_props.get("based_on") in _deleted_names:
+          _s_props["based_on"] = None  # Clear broken parent reference when parent style was deleted.
+        _idx += 1
+
+    self._model.styles = _working_styles  # Commit updated style list onto the document model.
+    for _s_name, _s_props in self._model.styles:
+      if _s_name == DEFAULT_STYLE:
+        self._model.default_font = _s_props.get("font", self._model.default_font)  # Sync default font with Normal.
+        self._model.default_size = float(_s_props.get("size", self._model.default_size))  # Sync default size.
+
+    # Update paragraphs affected by deletions, modifications, or newly created style assignment.
+    _p_idx = 0
+    while _p_idx < len(self._model.paragraphs):
+      _para = self._model.paragraphs[_p_idx]
+      _in_selection = (_start_pos[0] <= _p_idx <= _end_pos[0])
+      if _para.style_name in _deleted_names:
+        _para.style_name = None  # Detach deleted style while preserving existing paragraph formatting.
+      elif _target_name is not None and (_para.style_name == _target_name or (_in_selection and (_is_new or _para.style_name is None))):
+        self._model._apply_named_style(_p_idx, _p_idx, _target_name)  # Apply updated or new style to paragraph.
+      _p_idx += 1
+
+    self._pending_style = None
+    self._pending_style_is_named = False
+    self._rebuild_style_combo()  # Refresh toolbar Style dropdown with added/deleted styles.
+    _bound_pos = _end_pos if _start_pos != _end_pos else None
+    self._sync_view_from_model(_start_pos, _bound_pos)  # Re-render document view with updated style definitions.
+    self._textview.grab_focus()
+    _result = None
+    return _result
+
   def _confirm_discard(self):
     # Prompt the user to save, discard, or cancel when closing or
     # replacing a modified document.  Remove the MessageDialog 'linked'
@@ -1665,6 +2071,7 @@ class _document_window(Gtk.Window):
       elif _resp != Gtk.ResponseType.NO:
         _result = False
     return _result
+
   def _create_format_toolbar(self):
     # Build the formatting toolbar (style, font, size, bullet | spacing | bold, italic, underscore | indent | align | colour).
     _toolbar = Gtk.Toolbar()
@@ -1835,14 +2242,14 @@ class _document_window(Gtk.Window):
     self._button_indent_less.set_icon_name("format-indent-less")
     self._button_indent_less.set_label("Decrease Indent")
     self._button_indent_less.set_tooltip_text("Decrease Indent")
-    self._button_indent_less.connect("clicked", lambda _widget: self._step_paragraph_indent(-720))
+    self._button_indent_less.connect("clicked", lambda _widget: self._step_paragraph_indent(-360))  # Step in 0.25" increments.
     _toolbar.insert(self._button_indent_less, -1)
 
     self._button_indent_more = Gtk.ToolButton()
     self._button_indent_more.set_icon_name("format-indent-more")
     self._button_indent_more.set_label("Increase Indent")
     self._button_indent_more.set_tooltip_text("Increase Indent")
-    self._button_indent_more.connect("clicked", lambda _widget: self._step_paragraph_indent(720))
+    self._button_indent_more.connect("clicked", lambda _widget: self._step_paragraph_indent(360))  # Step in 0.25" increments.
     _toolbar.insert(self._button_indent_more, -1)
 
     # Separator with padding
@@ -2019,7 +2426,7 @@ class _document_window(Gtk.Window):
     _view_menu.append(_check_ruler)
     _menubar.append(_view_item)
 
-    # Format menu: Font, Paragraph, Tabs, Bullets and Numbering (reuse 16x16 list pixbuf).
+    # Format menu: Font, Paragraph, Tabs, Style, Bullets and Numbering (reuse 16x16 list pixbuf).
     _format_menu = Gtk.Menu()
     _format_item = Gtk.MenuItem.new_with_mnemonic("F_ormat")
     _format_item.set_submenu(_format_menu)
@@ -2028,6 +2435,7 @@ class _document_window(Gtk.Window):
       ("_Font...", "preferences-desktop-font", self._on_font_dialog),
       ("_Paragraph...", "format-justify-left", self._on_paragraph_dialog),
       ("_Tabs...", "format-indent-more", self._on_tabs_dialog),
+      ("_Style...", "gtk-select-font", self._on_style_dialog),
       ("_Bullets and Numbering...", _list_pix, self._on_list_dialog)
     ]:
       _menu_item = self._make_menu_item(_label, _icon, None)
@@ -2868,6 +3276,71 @@ class _document_window(Gtk.Window):
       _find_entry.grab_focus()
       _find_entry.select_region(0, -1)
 
+  def _load_style_dialog_controls(self, _props, _font_widgets, _para_widgets, _tabs_widgets):
+    #  Populate Font, Paragraph, and List & Tabs dialog controls from a style property dictionary.
+    _target_font = _props.get("font", self._model.default_font).lower()
+    _font_combo = _font_widgets["font_combo"]
+    _font_model = _font_combo.get_model()
+    _font_idx = 0
+    _font_found = False
+    while _font_idx < len(_font_model) and not _font_found:
+      if _font_model[_font_idx][0].lower() == _target_font:
+        _font_combo.set_active(_font_idx)
+        _font_found = True
+      _font_idx += 1
+    if not _font_found and len(_font_model) > 0:
+      _font_combo.set_active(0)
+
+    _font_widgets["size_spin"].set_value(float(_props.get("size", self._model.default_size)))
+    _font_widgets["bold_check"].set_active(bool(_props.get("bold", False)))
+    _font_widgets["italic_check"].set_active(bool(_props.get("italic", False)))
+    _font_widgets["underline_check"].set_active(bool(_props.get("underline", False)))
+    _font_widgets["strike_check"].set_active(bool(_props.get("strike", False)))  # Sync Strikethrough checkbox state.
+    _rgba = _props.get("rgba", None)
+    _gdk_rgba = Gdk.RGBA()
+    if _rgba is not None:
+      _gdk_rgba.red, _gdk_rgba.green, _gdk_rgba.blue, _gdk_rgba.alpha = _rgba
+      _font_widgets["color_btn"].set_rgba(_gdk_rgba)
+      _font_widgets["auto_color_check"].set_active(False)
+      _font_widgets["color_btn"].set_sensitive(True)
+    else:
+      _gdk_rgba.red, _gdk_rgba.green, _gdk_rgba.blue, _gdk_rgba.alpha = (0.0, 0.0, 0.0, 1.0)
+      _font_widgets["color_btn"].set_rgba(_gdk_rgba)
+      _font_widgets["auto_color_check"].set_active(True)
+      _font_widgets["color_btn"].set_sensitive(False)
+
+    _para_widgets["left_spin"].set_value(round(float(_props.get("left_indent", 0)) / 1440.0, 2))
+    _para_widgets["right_spin"].set_value(round(float(_props.get("right_indent", 0)) / 1440.0, 2))
+    _para_widgets["first_spin"].set_value(round(float(_props.get("first_indent", 0)) / 1440.0, 2))
+    _para_widgets["align_combo"].set_active_id(_props.get("align", "left"))
+    _para_widgets["before_spin"].set_value(int(round(float(_props.get("space_before", 0)) / 20.0)))
+    _para_widgets["after_spin"].set_value(int(round(float(_props.get("space_after", 0)) / 20.0)))
+    _line_code = format(max(240, int(_props.get("line_spacing", 240))), "d")
+    if _para_widgets["line_combo"].get_active_id() != _line_code:
+      _para_widgets["line_combo"].set_active_id(_line_code)
+      if _para_widgets["line_combo"].get_active_id() is None:
+        _para_widgets["line_combo"].set_active(0)
+    _para_widgets["keep_next_check"].set_active(bool(_props.get("keep_next", False)))
+
+    _list_code = _props.get("list_style", "none")
+    _list_combo = _tabs_widgets["list_combo"]
+    _list_model = _list_combo.get_model()
+    _l_idx = 0
+    _l_found = False
+    while _l_idx < len(_list_model) and not _l_found:
+      if _list_model[_l_idx][0] == _list_code:
+        _list_combo.set_active(_l_idx)
+        _l_found = True
+      _l_idx += 1
+    if not _l_found:
+      _list_combo.set_active(0)
+
+    del _tabs_widgets["working_stops"][:]
+    _tabs_widgets["working_stops"].extend(list(_props.get("tab_stops", [])))
+    _tabs_widgets["rebuild_rows"]()
+    _result = None
+    return _result
+
   def _make_line_spacing_icon(self, _spacing_val):
     # Draw a toolbar Cairo pixbuf icon depicting Single (240), 1.5 (360), or Double (480) line spacing.
     _size = getattr(self, "_toolbar_pixel_size", 24)  # Match active GTK toolbar pixel size.
@@ -3108,6 +3581,193 @@ class _document_window(Gtk.Window):
     _result = None
     return _result
 
+  def _on_style_dialog(self, _widget):
+    # Display the Style dialog to modify, create, or delete paragraph styles in self._model.styles.
+    _start_pos, _end_pos = self._get_model_selection()  # Fetch active caret or selection bounds.
+    _cur_para = self._model.paragraphs[_start_pos[0]]  # Inspect paragraph at the start of the selection.
+    _cur_run = self._active_style()  # Capture active character formatting at cursor.
+    _initial_style = _cur_para.style_name  # Keep None when unstyled so Normal is never modified accidentally.
+
+    _para_snapshot = {
+      "align": _cur_para.align,  # Capture active paragraph justification.
+      "left_indent": _cur_para.left_indent,  # Capture active left indentation in twips.
+      "first_indent": _cur_para.first_indent,  # Capture active first-line indentation in twips.
+      "right_indent": getattr(_cur_para, "right_indent", 0),  # Capture active right indentation in twips.
+      "space_before": getattr(_cur_para, "space_before", 0),  # Capture active space-before in twips.
+      "space_after": getattr(_cur_para, "space_after", 0),  # Capture active space-after in twips.
+      "line_spacing": getattr(_cur_para, "line_spacing", 240),  # Capture active line spacing multiplier.
+      "keep_next": bool(getattr(_cur_para, "keep_next", False)),  # Capture active keep-with-next flag.
+      "list_style": _cur_para.list_style,  # Capture active bullet or numbering style.
+      "tab_stops": list(_cur_para.tab_stops),  # Copy active custom tab stops list.
+      "font": _cur_run.font,  # Capture active font family name from cursor run.
+      "size": float(_cur_run.size),  # Capture active font size in points from cursor run.
+      "bold": bool(_cur_run.bold),  # Capture active bold weight from cursor run.
+      "italic": bool(_cur_run.italic),  # Capture active italic slant from cursor run.
+      "underline": bool(_cur_run.underline),  # Capture active underline flag from cursor run.
+      "strike": bool(_cur_run.strike),  # Capture active strikethrough flag from cursor run.
+      "rgba": _cur_run.rgba  # Capture active RGBA colour tuple (or None for automatic black).
+    }  # Snapshot active paragraph and run attributes as initial dialog defaults.
+
+    _dialog = Gtk.Dialog(title="Style", transient_for=self, flags=Gtk.DialogFlags.MODAL)
+    _dialog.set_default_size(520, -1)
+    _dialog.add_buttons(Gtk.STOCK_CANCEL, Gtk.ResponseType.CANCEL, Gtk.STOCK_OK, Gtk.ResponseType.OK)
+    _dialog.set_default_response(Gtk.ResponseType.OK)
+
+    _box = _dialog.get_content_area()
+    _box.set_spacing(10)
+    _box.set_margin_top(10)
+    _box.set_margin_bottom(10)
+    _box.set_margin_start(12)
+    _box.set_margin_end(12)
+
+    # Top row A (Modify mode): Style selector dropdown + Delete button.
+    _top_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+    _top_row.pack_start(Gtk.Label(label="Style:"), False, False, 0)
+    _style_combo = Gtk.ComboBoxText()
+    _top_row.pack_start(_style_combo, True, True, 0)
+    _delete_btn = Gtk.Button(label="Delete")
+    _top_row.pack_start(_delete_btn, False, False, 0)
+    _box.pack_start(_top_row, False, False, 0)
+
+    # Top row B (Create mode, shown in place of _top_row when "New Style..." is chosen): Name entry + Create button.
+    _name_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+    _name_row.pack_start(Gtk.Label(label="Name:"), False, False, 0)
+    _name_entry = Gtk.Entry()
+    _name_entry.set_activates_default(True)
+    _name_row.pack_start(_name_entry, True, True, 0)
+    _create_btn = Gtk.Button(label="Create")
+    _name_row.pack_start(_create_btn, False, False, 0)
+    _box.pack_start(_name_row, False, False, 0)
+
+    _notebook = Gtk.Notebook()
+    _font_widgets = self._build_style_font_tab(_notebook)
+    _para_widgets = self._build_style_para_tab(_notebook)
+    _tabs_widgets = self._build_style_list_tabs_tab(_notebook)
+    _box.pack_start(_notebook, True, True, 0)
+
+    _working_styles = [(_n, dict(_p)) for (_n, _p) in self._model.styles]  # Copy styles for cancel-safe editing.
+    _deleted_names = []  # Track style names queued for deletion until OK is clicked.
+    _state = {"loading": False}
+
+    def _rebuild_dialog_combo(_select_name):
+      # Populate _style_combo from _working_styles plus trailing "New Style..." option (-1 when None).
+      _state["loading"] = True
+      _style_combo.remove_all()
+      _target_idx = -1
+      _idx = 0
+      while _idx < len(_working_styles):
+        _s_name = _working_styles[_idx][0]
+        _style_combo.append_text(_s_name)
+        if _select_name is not None and _s_name == _select_name:
+          _target_idx = _idx
+        _idx += 1
+      _style_combo.append_text("New Style...")
+      if _select_name == "New Style...":
+        _target_idx = len(_working_styles)
+      _style_combo.set_active(_target_idx)
+      _state["loading"] = False
+      _done = None
+      return _done
+
+    def _sync_mode_ui():
+      # Swap between [Style: ... | Delete] and [Name: ... | Create] based on active dropdown selection.
+      _sel_idx = _style_combo.get_active()
+      _is_new = (_sel_idx == len(_working_styles))
+      _has_target = (0 <= _sel_idx <= len(_working_styles))
+      _top_row.set_visible(not _is_new)
+      _name_row.set_visible(_is_new)
+      _dialog.set_response_sensitive(Gtk.ResponseType.OK, _has_target or len(_deleted_names) > 0)
+      if _is_new:
+        _name_entry.grab_focus()
+      elif 0 <= _sel_idx < len(_working_styles):
+        _delete_btn.set_sensitive(_working_styles[_sel_idx][0] != DEFAULT_STYLE)
+      else:
+        _delete_btn.set_sensitive(False)
+      _done = None
+      return _done
+
+    def _on_dialog_style_changed(_combo):
+      # Load selected style properties into tabs (or switch to Name/Create row for New Style...).
+      if not _state["loading"]:
+        _sel_idx = _combo.get_active()
+        if 0 <= _sel_idx < len(_working_styles):
+          self._load_style_dialog_controls(
+            _working_styles[_sel_idx][1], _font_widgets, _para_widgets, _tabs_widgets
+          )
+        _sync_mode_ui()
+      _done = None
+      return _done
+
+    def _on_delete_clicked(_btn):
+      # Remove selected non-Normal style from _working_styles (committed on OK).
+      _sel_idx = _style_combo.get_active()
+      if 0 <= _sel_idx < len(_working_styles):
+        _rem_name = _working_styles[_sel_idx][0]
+        if _rem_name != DEFAULT_STYLE:
+          _deleted_names.append(_rem_name)
+          del _working_styles[_sel_idx]
+          _next_sel = _working_styles[min(_sel_idx, len(_working_styles) - 1)][0]
+          _rebuild_dialog_combo(_next_sel)
+          self._load_style_dialog_controls(
+            _working_styles[_style_combo.get_active()][1], _font_widgets, _para_widgets, _tabs_widgets
+          )
+          _sync_mode_ui()
+      _done = None
+      return _done
+
+    def _on_create_clicked(_btn):
+      # Trigger OK confirmation directly when clicking Create in New Style mode.
+      _dialog.response(Gtk.ResponseType.OK)
+      _done = None
+      return _done
+
+    _style_combo.connect("changed", _on_dialog_style_changed)
+    _delete_btn.connect("clicked", _on_delete_clicked)
+    _create_btn.connect("clicked", _on_create_clicked)
+    _rebuild_dialog_combo(_initial_style)
+    self._load_style_dialog_controls(_para_snapshot, _font_widgets, _para_widgets, _tabs_widgets)
+
+    _dialog.show_all()
+    _sync_mode_ui()
+    _confirmed = False
+    _done_loop = False
+    while not _done_loop:
+      _resp = _dialog.run()
+      if _resp != Gtk.ResponseType.OK:
+        _done_loop = True
+      else:
+        _sel_idx = _style_combo.get_active()
+        _is_new = (_sel_idx == len(_working_styles))
+        _new_name = _name_entry.get_text().strip() if _is_new else ""
+        _duplicate = False
+        if _is_new:
+          for _existing_name, _existing_props in _working_styles:
+            if _existing_name.lower() == _new_name.lower():
+              _duplicate = True
+        if _is_new and (not _new_name or _new_name == "New Style..." or _duplicate):
+          _err = Gtk.MessageDialog(
+            transient_for=_dialog,
+            flags=Gtk.DialogFlags.MODAL,
+            message_type=Gtk.MessageType.WARNING,
+            buttons=Gtk.ButtonsType.OK,
+            text="Please enter a unique, non-empty style name."
+          )
+          _err.run()
+          _err.destroy()
+          _name_entry.grab_focus()
+        else:
+          _confirmed = True
+          _done_loop = True
+
+    if _confirmed:
+      self._commit_style_dialog(
+        _working_styles, _deleted_names, _style_combo.get_active(), _name_entry.get_text().strip(),
+        _cur_para.style_name, _font_widgets, _para_widgets, _tabs_widgets, _start_pos, _end_pos
+      )
+    _dialog.destroy()
+    _result = None
+    return _result
+
   def _sync_spell_language_menu(self):
     # Select the radio menu item matching self._spell_checker.get_language().
     if self._spell_checker is not None and getattr(self, "_spell_lang_items", None):
@@ -3189,11 +3849,11 @@ class _document_window(Gtk.Window):
         _buffer.apply_tag_by_name("list_marker", _mark_start, _mark_end)  # Protect list marker from editing.
         if len(_para.runs) > 0:
           _marker_style = _para.runs[0]._clone(u"")  # Inherit font family, size, and colour from first run.
-          _marker_style.bold = False  # Keep bullet/number weight regular even if text is bold.
-          _marker_style.italic = False  # Keep bullet/number upright even if text is italic.
+          #_marker_style.bold = False  # Keep bullet/number weight regular even if text is bold.
+          #_marker_style.italic = False  # Keep bullet/number upright even if text is italic.
           _marker_style.underline = False  # Keep bullet/number un-underlined.
           _marker_style.strike = False  # Keep bullet/number unstruck.
-          _marker_style.hidden = False  # Keep list bullet/number visible even if first run is hidden.
+          #_marker_style.hidden = False  # Keep list bullet/number visible even if first run is hidden.
           _marker_style.script = "normal"  # Keep bullet/number on normal baseline.
           for _tag in self._get_run_tags(_marker_style):
             _buffer.apply_tag(_tag, _mark_start, _mark_end)  # Apply styled tags to list marker.
@@ -3428,14 +4088,15 @@ class _document_window(Gtk.Window):
     GLib.idle_add(_do_sync, priority=GLib.PRIORITY_HIGH_IDLE)
 
   def _next_indent_stop(self, _para, _direction):
-    # Compute the next (+1) or previous (-1) tab-stop target in twips for _para.left_indent.
-    _min_left = -360 if _para.list_style != "none" else 0
-    _max_left = 7200
-    _current_left = _para.left_indent
-    _step_twips = 720
+    # Compute the next (+1) or previous (-1) indent stop in twips (0.50 in for lists, 0.25 in otherwise).
+    _is_list = (_para.list_style != "none")  # True for both bulleted and numbered list paragraphs.
+    _min_left = -720 if _is_list else 0  # Allow both list types down to -0.50 in (-720 twips).
+    _max_left = 7200  # Cap maximum left indentation at 5.0 inches (7200 twips).
+    _current_left = _para.left_indent  # Read current paragraph left indent in twips.
+    _step_twips = 720 if _is_list else 360  # Step 0.50 in (720 twips) for lists, 0.25 in (360 twips) otherwise.
 
-    # Build sorted candidate stops from custom tab_stops (if any) plus the 720-twip default grid.
-    _candidates = set([_min_left, 0])
+    # Build sorted candidate stops from custom tab_stops (if any) plus the default grid.
+    _candidates = set([_min_left, -360, 0]) if _is_list else set([0])  # Include -0.25 in marker-flush stop on lists.
     _grid_stop = 0
     while _grid_stop <= _max_left:
       if _grid_stop >= _min_left:
@@ -3453,11 +4114,11 @@ class _document_window(Gtk.Window):
     if _direction > 0:
       for _stop_pos in _sorted_stops:
         if _stop_pos > _current_left and _target_left == _current_left:
-          _target_left = _stop_pos
+          _target_left = _stop_pos  # Pick the nearest stop strictly to the right of _current_left.
     elif _direction < 0:
       for _stop_pos in reversed(_sorted_stops):
         if _stop_pos < _current_left and _target_left == _current_left:
-          _target_left = _stop_pos
+          _target_left = _stop_pos  # Pick the nearest stop strictly to the left of _current_left.
 
     _result = max(_min_left, min(_max_left, _target_left))
     return _result
@@ -4646,8 +5307,8 @@ class _document_window(Gtk.Window):
 
   def _on_list_dialog(self, _widget):
     # Configure list style and starting sequence number on the selected paragraphs.
-    _start_pos, _end_pos = self._get_model_selection()
-    _paragraph_item = self._model.paragraphs[_start_pos[0]]
+    _start_pos, _end_pos = self._get_model_selection()  # Fetch active selection bounds.
+    _paragraph_item = self._model.paragraphs[_start_pos[0]]  # Inspect first selected paragraph.
 
     # Find the head of the contiguous list block so Start At reflects and updates the block's first item.
     _block_head = _start_pos[0]
@@ -4696,15 +5357,23 @@ class _document_window(Gtk.Window):
     if _dialog.run() == Gtk.ResponseType.OK:
       _active_iter = _style_combo.get_active_iter()
       _chosen_code = _style_model.get_value(_active_iter, 0) if _active_iter is not None else "none"
-      _start_num = _start_spin.get_value_as_int()
-      self._model._push_undo(_start_pos)
-      self._model._apply_paragraph_style(_start_pos[0], _end_pos[0], _list_style=_chosen_code)
-      if _chosen_code not in ("none", "bullet"):
-        _target_head = _start_pos[0]
-        while _target_head > 0 and self._model.paragraphs[_target_head - 1].list_style == _chosen_code:
-          _target_head -= 1
-        self._model.paragraphs[_target_head].list_start = max(1, int(_start_num))
-      self._sync_view_from_model(_start_pos, _end_pos)
+      _start_num = max(1, _start_spin.get_value_as_int())
+      _style_changed = any(
+        self._model.paragraphs[_idx].list_style != _chosen_code
+        for _idx in range(_start_pos[0], _end_pos[0] + 1)
+      )  # Check whether any selected paragraph is changing its list_style.
+      _start_changed = (_chosen_code not in ("none", "bullet") and _start_num != _initial_start)
+      if _style_changed or _start_changed:
+        self._model._push_undo(_start_pos)  # Snapshot model only when list style or start number changed.
+        if _style_changed:
+          self._model._apply_paragraph_style(_start_pos[0], _end_pos[0], _list_style=_chosen_code)
+        if _chosen_code not in ("none", "bullet"):
+          _target_head = _start_pos[0]
+          while _target_head > 0 and self._model.paragraphs[_target_head - 1].list_style == _chosen_code:
+            _target_head -= 1
+          self._model.paragraphs[_target_head].list_start = _start_num  # Preserve style_name when only Start at changed.
+        self._model.modified = True
+        self._sync_view_from_model(_start_pos, _end_pos)
     _dialog.destroy()
     _result = None
     return _result
@@ -4904,7 +5573,7 @@ class _document_window(Gtk.Window):
     _grid.attach(_col_spacer, 2, 0, 1, 4)
 
     _has_list = any(self._model.paragraphs[_idx].list_style != "none" for _idx in range(_start_para, _end_para + 1))  # Allow -0.25 in left indent when selection contains a list item.
-    _min_left_in = -0.25 if _has_list else 0.0  # Clamp minimum left indent in inches.
+    _min_left_in = -0.50 if _has_list else 0.0  # Clamp minimum left indent in inches.
 
     _init_left_in = round(float(_first_para.left_indent) / 1440.0, 2)  # Convert initial left indent to inches.
     _left_adj = Gtk.Adjustment(value=_init_left_in, lower=_min_left_in, upper=5.0, step_increment=0.05, page_increment=0.25)
@@ -5862,24 +6531,24 @@ class _document_window(Gtk.Window):
     return _result
 
   def _parse_rtf_style_props(self, _entry, _style_id, _font_map, _color_map, _style_map=None):
-    #  Reconstruct a style property dictionary from a raw RTF {\sN ... Name;} stylesheet entry.
+    # Reconstruct a style property dictionary from a raw RTF {\sN ... Name;} stylesheet entry.
     _align = "left"  # Default paragraph justification when no explicit \qc/\qr/\qj tag is present.
     if re.search(r"\\qc\b", _entry):
-      _align = "center"
+      _align = "center"  # Center-aligned paragraph style.
     elif re.search(r"\\qr\b", _entry):
-      _align = "right"
+      _align = "right"  # Right-aligned paragraph style.
     elif re.search(r"\\qj\b", _entry):
-      _align = "justify"
+      _align = "justify"  # Full-justified paragraph style.
 
     def _read_twips(_pattern, _default_val):
-      #  Extract the first signed integer parameter matching _pattern, or return _default_val.
-      _match = re.search(_pattern, _entry)
-      _val = int(_match.group(1)) if _match else _default_val
+      # Extract the first signed integer parameter matching _pattern, or return _default_val.
+      _match = re.search(_pattern, _entry)  # Search stylesheet entry for the target control word.
+      _val = int(_match.group(1)) if _match else _default_val  # Parse matched integer or fall back to default.
       return _val
 
     def _tab_stop_key(_tab_entry):
-      #  Return the twip offset of a (position_twips, align) tab stop tuple for sorting.
-      _offset = _tab_entry[0]
+      # Return the twip offset of a (position_twips, align) tab stop tuple for sorting.
+      _offset = _tab_entry[0]  # Extract horizontal twip offset from the tab stop tuple.
       return _offset
 
     _snext_match = re.search(r"\\snext(\d+)", _entry)  # Locate optional RTF \snextN following-style reference.
@@ -5887,48 +6556,64 @@ class _document_window(Gtk.Window):
     if _snext_match and _style_map is not None:
       _next_style_name = _style_map.get(int(_snext_match.group(1)), DEFAULT_STYLE)
 
-    _font_match = re.search(r"\\f(\d+)", _entry)
+    _list_style = "none"  # Detect bulleted or numbered list style encoded in the stylesheet entry.
+    if re.search(r"\\pnlvlblt\b", _entry):
+      _list_style = "bullet"
+    elif re.search(r"\\pnlcltr\b", _entry):
+      _list_style = "lcltr"
+    elif re.search(r"\\pnucltr\b", _entry):
+      _list_style = "ucltr"
+    elif re.search(r"\\pnlcrm\b", _entry):
+      _list_style = "lcrm"
+    elif re.search(r"\\pnucrm\b", _entry):
+      _list_style = "ucrm"
+    elif re.search(r"\\pndec\b", _entry) or re.search(r"\\pnlvlbody\b", _entry):
+      _list_style = "dec"
+
+    _font_match = re.search(r"\\f(\d+)", _entry)  # Locate optional font table index \fN in style definition.
     _font_name = (
       _font_map.get(int(_font_match.group(1)), self._model.default_font)
       if _font_match
       else self._model.default_font
-    )
-    _size_match = re.search(r"\\fs(\d+)", _entry)
+    )  # Resolve font family name from \fonttbl or fall back to document default font.
+    _size_match = re.search(r"\\fs(\d+)", _entry)  # Locate optional half-point font size \fsN.
     _font_size = (
       max(1.0, int(_size_match.group(1)) / 2.0)
       if _size_match
       else self._model.default_size
-    )
-    _color_match = re.search(r"\\cf(\d+)", _entry)
+    )  # Convert RTF half-points to point size or fall back to document default size.
+    _color_match = re.search(r"\\cf(\d+)", _entry)  # Locate optional colour table index \cfN.
     _rgba = (
       _color_map.get(int(_color_match.group(1)), None)
       if _color_match
       else None
-    )
+    )  # Resolve normalized RGBA tuple from \colortbl or use automatic foreground colour.
 
-    _tab_stops = []
+    _tab_stops = []  # Collect any custom tab stops defined on this stylesheet entry.
     for _tab_match in re.finditer(r"\\tx(\d+)", _entry):
-      _tab_stops.append((max(0, int(_tab_match.group(1))), "left"))
-    _tab_stops.sort(key=_tab_stop_key)
+      _tab_stops.append((max(0, int(_tab_match.group(1))), "left"))  # Record tab stop in twips as left-aligned.
+    _tab_stops.sort(key=_tab_stop_key)  # Order custom tab stops ascending by horizontal offset.
 
+    _min_left = -720 if _list_style != "none" else 0  # Allow list styles down to -0.50 in (-720 twips).
     _result = {
       "style_id": int(_style_id),
       "next_style": _next_style_name,
       "align": _align,
-      "left_indent": max(0, _read_twips(r"\\li(-?\d+)", 0)),
+      "left_indent": max(_min_left, _read_twips(r"\\li(-?\d+)", 0)),
       "first_indent": _read_twips(r"\\fi(-?\d+)", 0),
       "right_indent": max(0, _read_twips(r"\\ri(\d+)", 0)),
       "space_before": max(0, _read_twips(r"\\sb(\d+)", 0)),
       "space_after": max(0, _read_twips(r"\\sa(\d+)", 0)),
       "line_spacing": max(240, abs(_read_twips(r"\\sl(-?\d+)", 240))),
       "keep_next": bool(re.search(r"\\keepn(?![0\d])", _entry)),
-      "list_style": "bullet" if re.search(r"\\pnlvlblt\b", _entry) else "none",
+      "list_style": _list_style,
       "tab_stops": _tab_stops,
       "font": _font_name,
       "size": _font_size,
       "bold": bool(re.search(r"\\b(?![0a-zA-Z\d])", _entry)),
       "italic": bool(re.search(r"\\i(?![0a-zA-Z\d])", _entry)),
       "underline": bool(re.search(r"\\ul(?![0a-zA-Z\d])", _entry)),
+      "strike": bool(re.search(r"\\strike(?![0a-zA-Z\d])", _entry)),
       "rgba": _rgba
     }
     return _result

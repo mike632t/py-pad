@@ -169,6 +169,10 @@ Shall we start with the next steps on the to do list (or let me know if you spot
   - [X] Additional styles can be defined in a document and any styles are stored with each document when it is saved
 
 
+- **Styles:**
+  - [X] Allow user to create, modify and delete styles .
+
+
 ## To Do
 
 - **Styles:**
