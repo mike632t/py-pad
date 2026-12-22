@@ -162,11 +162,17 @@ Shall we start with the next steps on the to do list (or let me know if you spot
   - [X] Rendered custom tab stops in both the 96-DPI editor (`_build_tabs` / `_sync_view_from_model`) and 72-DPI Print / Print Preview (`_on_print`), and added `Format -> Tabs...` (`_on_tabs_dialog`).
 
 - **Toolbar:**
-  - [ ] Update font from cursor position.  Don't display font name if is is unknown.
-  - [ ] Added predefined styles (Normal, Heading 1, Heading 2, Heading 3, Title, SubTitle, Quote, Code , and List) - defining the including font, font size, line spacing, indentation, numbering, attributes (bold italic underline), and tab stops for each.
+  - [X] Update font from cursor position.  Don't display font name if is is unknown.
+
+- **Styles:**
+  - [X] Added predefined styles (Normal, Heading 1, Heading 2, Heading 3, Title, SubTitle, Quote, Code , and List) - defining the including font, font size, line spacing, indentation, numbering, attributes (bold italic underline), and tab stops for each.
+  - [X] Additional styles can be defined in a document and any styles are stored with each document when it is saved
 
 
 ## To Do
+
+- **Styles:**
+  - [ ] Allow user to modify and create styles.
 
 - **Bullets and Numbering:**
   - [ ] Increase negative margin from -0.25 to -0.75 ?  Investigate Wordpad behaviour with numbered paragraphs.
