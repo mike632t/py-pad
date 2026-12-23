@@ -10,6 +10,7 @@ Created as an exercise in using a large language model to generate the code
 with minimal intervention (mostly just tidying up the comments and creating
 this README!).
 
+![py-pad.py](./py-pad.png)
 
 ### Requirements
 
