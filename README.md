@@ -10,7 +10,9 @@ Created as an exercise in using a large language model to generate the code
 with minimal intervention (mostly just tidying up the comments and creating
 this README!).
 
-![py-pad.py](./py-pad.png)
+<p align="center">
+  <img src="py-pad.png" alt="py-pad screenshot" width="600">
+</p>
 
 ### Requirements
 
@@ -23,6 +25,7 @@ this README!).
 * Classic menu bar (`File`, `Edit`, `Search`, `View`, `Format`, `Tools`, `Help`) and toolbars.
 * Text can be formatted using different fonts, sizes, styles, and colours.
 * Numbered and unnumbered lists, paragraph alignment, indentation, and custom tab stops.
+* User defined paragraph styles.
 * Undo/Redo and bidirectional Find & Replace.
 * Spell checker (GtkSpell 3).
 * Print and Print preview.
