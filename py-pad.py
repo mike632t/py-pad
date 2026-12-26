@@ -115,6 +115,8 @@
 #             (0063) - Fixed tab stop positions for indented paragraphs and
 #                      refresh ruler on cursor moves - MT
 #                    - Renamed _pn to _numbering  - MT
+#                    - Force user to select an action on exit if a document
+#                      has been modified - MT
 #
 #
 #  To Do:            -
@@ -126,7 +128,7 @@ import re
 import gi
 
 NAME = "py-pad"
-VERSION = "0.10.0064"
+VERSION = "0.10.0065"
 DATE = "26 Dec 26"
 AUTHOR = "MT"
 
@@ -2563,30 +2565,38 @@ class _document_window(Gtk.Window):
     return _result
 
   def _confirm_discard(self):
-    # Prompt the user to save, discard, or cancel when closing or
-    # replacing a modified document.  Remove the MessageDialog 'linked'
-    # style class so all three buttons keep distinct borders and spacing.
-    _result = True
+    # Prompt to save unsaved changes without pre-selecting any default button.
+    _proceed = True
     if self._model.modified:
       _dialog = Gtk.MessageDialog(
-        transient_for=self, modal=True, message_type=Gtk.MessageType.QUESTION,
-        buttons=Gtk.ButtonsType.NONE, text="Save changes to document before closing?"
+        transient_for=self,
+        modal=True,
+        message_type=Gtk.MessageType.WARNING,
+        buttons=Gtk.ButtonsType.NONE,
+        text="Save changes to document before closing?"
       )
-      _dialog.add_buttons(
-        "Close without Saving", Gtk.ResponseType.NO,
-        Gtk.STOCK_CANCEL, Gtk.ResponseType.CANCEL,
-        Gtk.STOCK_SAVE, Gtk.ResponseType.YES
-      )
+      _dialog.add_button("Close without Saving", Gtk.ResponseType.NO)
+      _dialog.add_button(Gtk.STOCK_CANCEL, Gtk.ResponseType.CANCEL)
+      _dialog.add_button(Gtk.STOCK_SAVE, Gtk.ResponseType.YES)
       _action_area = _dialog.get_action_area()
-      _action_area.get_style_context().remove_class("linked")
-      _action_area.set_spacing(12)
-      _resp = _dialog.run()
+      _action_area.set_layout(Gtk.ButtonBoxStyle.END)  # Keep standard button gaps instead of edge-to-edge expand.
+      _action_area.set_spacing(10)  # Restore 10px spacing between action buttons.
+      _action_area.set_margin_start(12)
+      _action_area.set_margin_end(12)
+      _action_area.set_margin_bottom(10)
+      _message_area = _dialog.get_message_area()
+      _message_area.set_can_focus(True)  # Allow the prompt label area to hold initial focus.
+      _dialog.show_all()
+      _message_area.grab_focus()  # Prevent Enter or Space from triggering Close without Saving by default.
+      _response = _dialog.run()
       _dialog.destroy()
-      if _resp == Gtk.ResponseType.YES:
-        self._on_save(None)
-        _result = not self._model.modified
-      elif _resp != Gtk.ResponseType.NO:
-        _result = False
+      if _response == Gtk.ResponseType.YES:
+        _proceed = self._on_file_save(None)
+      elif _response == Gtk.ResponseType.NO:
+        _proceed = True
+      else:
+        _proceed = False
+    _result = _proceed
     return _result
 
   def _create_format_toolbar(self):
