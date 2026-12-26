@@ -127,15 +127,15 @@ Install dependencies for Python 3.
 ```
 $ sudo apt-get update
 $ sudo apt-get install python3-gi-cairo
-$ sudo apt-get install gir1.2-gtkspell3-3.0
-$ sudo apt-get install python-is-python3 gir1.2-gtk-3.0
+$ sudo apt-get install gir1.2-gtkspell3-3.0 enchant-2 hunspell-en-gb
+$ sudo apt-get install python-is-python3
 ```
 
 Install dependencies for Python 2.
 ```
 $ sudo apt-get update
 $ sudo apt-get install python-gi-cairo
-$ sudo apt-get install gir1.2-gtk-3.0
+$ sudo apt-get install gir1.2-gtkspell3-3.0 hunspell-en-gb
 ```
 Note - Debian 11 and later releases no longer include Python 2.x.
 
