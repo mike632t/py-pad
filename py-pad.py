@@ -106,8 +106,18 @@
 #                    - Preserved  named styles across direct  emphasis  and
 #                      tab/indent overrides while updating empty lines - MT
 #                    - Added a common colour chooser dialog  - MT
+#                    - Apply  styles to new paragraphs and redraw to update
+#                      cursor position - MT
+#                    - List bullets and numbers can be formatted separately
+#                      from the text - MT
+#                    - Fixed toolbar font dropdown size - MT
+#                    - Added Shift+Delete shortcut - MT
+#             (0063) - Fixed tab stop positions for indented paragraphs and
+#                      refresh ruler on cursor moves - MT
+#                    - Renamed _pn to _numbering  - MT
 #
-#  To Do:            - Fix print preview (again).
+#
+#  To Do:            -
 #
 
 import os, sys, signal
@@ -116,7 +126,7 @@ import re
 import gi
 
 NAME = "py-pad"
-VERSION = "0.10.0058"
+VERSION = "0.10.0064"
 DATE = "26 Dec 26"
 AUTHOR = "MT"
 
@@ -295,7 +305,7 @@ class _paragraph(object):
                _left_indent=None, _first_indent=None, _extra_rtf="",
                _space_before=None, _space_after=None, _line_spacing=None,
                _right_indent=None, _page_break_before=False, _keep=False, _keep_next=None,
-               _tab_stops=None, _style_name=None):
+               _tab_stops=None, _style_name=None, _list_marker_style=None):
 
     # Initialize paragraph attributes, loading unspecified defaults from PARAGRAPH_STYLES.
     def _get_paragraph_style(_target_name):
@@ -326,6 +336,9 @@ class _paragraph(object):
     self.align = _align if _align is not None else _style_def.get("align", "left")  # Justification mode.
     self.list_style = _list_style if _list_style is not None else _style_def.get("list_style", "none")  # List type.
     self.list_start = int(_list_start)  # Starting sequence number for ordered list blocks.
+    self.list_marker_style = (
+      _list_marker_style._clone(u"") if _list_marker_style is not None else None
+    )  # Explicit _text_run template for bullet/number styling, or None to inherit from first text run.
     self.runs = list(_runs) if _runs is not None else []  # Ordered list of _text_run instances.
     _raw_left = _left_indent if _left_indent is not None else _style_def.get("left_indent", 0)
     _min_left = -720 if self.list_style != "none" else 0
@@ -360,7 +373,6 @@ class _paragraph(object):
     self.extra_rtf = _extra_rtf if _extra_rtf is not None else ""  # Preserved unknown paragraph-level RTF control words.
     _result = None
     return _result
-
 
   def _plain_text(self):
     # Return the concatenated plain text of all runs in this paragraph (excluding list markers).
@@ -440,6 +452,53 @@ class _document_model(object):
           _pos = _run_end
         _para.runs = _new_runs
         _para._normalize()  # Merge adjacent runs with identical formatting.
+        _explicit_marker = getattr(_para, "list_marker_style", None)
+        if _explicit_marker is not None and len(_para.runs) > 0:
+          _first_run = _para.runs[0]
+          if (
+            _explicit_marker.font == _first_run.font
+            and abs(_explicit_marker.size - _first_run.size) < 1e-6
+            and _explicit_marker.bold == _first_run.bold
+            and _explicit_marker.italic == _first_run.italic
+            and _explicit_marker.rgba == _first_run.rgba
+          ):
+            _para.list_marker_style = None  # Clear redundant marker override once it matches the first text run.
+    self.modified = True
+    _result = None
+    return _result
+
+  def _apply_marker_style(self, _para_indices, **_attrs):
+    # Update explicit list_marker_style on _para_indices, clearing it to None when it matches the first text run.
+    _allowed_attrs = ("font", "size", "bold", "italic", "rgba")
+    for _para_index in _para_indices:
+      if 0 <= _para_index < len(self.paragraphs):
+        _para = self.paragraphs[_para_index]
+        if _para.list_style != "none":
+          if getattr(_para, "list_marker_style", None) is not None:
+            _marker_run = _para.list_marker_style._clone(u"")
+          elif len(_para.runs) > 0:
+            _marker_run = _para.runs[0]._clone(u"")
+          else:
+            _marker_run = self._style_at(_para_index, 0)
+          for _key, _val in _attrs.items():
+            if _key in _allowed_attrs:
+              setattr(_marker_run, _key, _val)
+          _marker_run.underline = False
+          _marker_run.strike = False
+          _marker_run.hidden = False
+          _marker_run.script = "normal"
+          if len(_para.runs) > 0:
+            _first_run = _para.runs[0]
+            _matches_text = (
+              _marker_run.font == _first_run.font
+              and abs(_marker_run.size - _first_run.size) < 1e-6
+              and _marker_run.bold == _first_run.bold
+              and _marker_run.italic == _first_run.italic
+              and _marker_run.rgba == _first_run.rgba
+            )
+            _para.list_marker_style = None if _matches_text else _marker_run
+          else:
+            _para.list_marker_style = _marker_run
     self.modified = True
     _result = None
     return _result
@@ -496,8 +555,8 @@ class _document_model(object):
                             _space_before=None, _space_after=None,
                             _line_spacing=None, _right_indent=None,
                             _page_break_before=None, _keep=None, _keep_next=None,
-                            _tab_stops=None):
-    # Apply alignment, list properties, indentation, spacing, pagination flags, or tab stops across a paragraph range.
+                            _tab_stops=None, _list_marker_style=None, _clear_marker_style=False):
+    # Apply alignment, list properties, marker style, indentation, spacing, or tab stops across paragraphs.
     if _start_para > _end_para:
       _start_para, _end_para = _end_para, _start_para  # Normalize reversed paragraph selection bounds.
     _normalized_tabs = None  # Hold sorted (position_twips, align) list when tab stops are updated.
@@ -524,8 +583,13 @@ class _document_model(object):
           _para.list_style = _list_style  # Set or clear list formatting.
           if _list_style == "none":
             _para.list_start = 1  # Reset start sequence counter when disabling lists.
+            _para.list_marker_style = None  # Clear explicit marker style when list mode is turned off.
         if _list_start is not None and _para_index == _start_para:
           _para.list_start = max(1, int(_list_start))  # Store starting sequence number on first selected paragraph.
+        if _clear_marker_style:
+          _para.list_marker_style = None  # Revert bullet/number marker to inherit from paragraph text.
+        elif _list_marker_style is not None:
+          _para.list_marker_style = _list_marker_style._clone(u"")  # Store explicit marker style template.
         if _left_indent is not None:
           _min_left = -720 if _para.list_style != "none" else 0  # Allow hanging list offsets down to -0.50 in.
           _para.left_indent = max(_min_left, int(_left_indent))  # Store user left indentation in twips.
@@ -587,13 +651,18 @@ class _document_model(object):
     _cloned_list = []
     for _para in _source:
       _cloned_runs = [_run._clone() for _run in _para.runs]
+      _marker_clone = (
+        _para.list_marker_style._clone(u"")
+        if getattr(_para, "list_marker_style", None) is not None
+        else None
+      )
       _cloned_list.append(
         _paragraph(
           _para.align, _para.list_style, _para.list_start, _cloned_runs,
           _para.left_indent, _para.first_indent, _para.extra_rtf,
           _para.space_before, _para.space_after, _para.line_spacing,
           _para.right_indent, _para.page_break_before, _para.keep, _para.keep_next,
-          list(_para.tab_stops), _para.style_name
+          list(_para.tab_stops), _para.style_name, _marker_clone
         )
       )
     _result = _cloned_list
@@ -705,7 +774,7 @@ class _document_model(object):
     return _result
 
   def _insert_text(self, _para_index, _char_offset, _text, _style_run=None):
-    #  Insert Unicode text (including newlines) into the model and return the new (para, offset) cursor.
+    # Insert Unicode text (including newlines) into the model and return the new (para, offset) cursor.
     if not isinstance(_text, _unicode):
       _text = _text.decode("utf-8", errors="replace")  # Decode raw UTF-8 bytes to Unicode.
     _current_para = max(0, min(_para_index, len(self.paragraphs) - 1))  # Clamp target paragraph index to valid bounds.
@@ -761,6 +830,7 @@ class _document_model(object):
         if _para.list_style != "none" and len(_left_runs) == 0 and len(_right_runs) == 0:
           _para.list_style = "none"  # Clear list bullet or numbering on empty item.
           _para.list_start = 1  # Reset list start sequence number.
+          _para.list_marker_style = None  # Clear explicit list marker style on exit.
           _para.style_name = None  # Detach named style when manually exiting list mode.
           _current_offset = 0  # Keep caret at start of cleared paragraph.
         else:
@@ -777,6 +847,7 @@ class _document_model(object):
             for _entry_name, _entry_props in self.styles:
               if _entry_name == _next_style_name:
                 _next_props = _entry_props  # Fetch geometry and spacing properties for the target next_style.
+          _inherited_marker = getattr(_para, "list_marker_style", None)  # Carry explicit marker style onto next list line.
           if _next_props is not None:
             _new_para = _paragraph(
               _align=_next_props.get("align", "left"),
@@ -794,7 +865,8 @@ class _document_model(object):
               _keep=_para.keep,
               _keep_next=_next_props.get("keep_next", False),
               _tab_stops=list(_next_props.get("tab_stops", [])),
-              _style_name=_next_style_name
+              _style_name=_next_style_name,
+              _list_marker_style=_inherited_marker if _next_props.get("list_style", "none") != "none" else None
             )  # Create new paragraph styled with the resolved next_style properties.
           else:
             _new_para = _paragraph(
@@ -802,8 +874,8 @@ class _document_model(object):
               _para.left_indent, _para.first_indent, _para.extra_rtf,
               _para.space_before, _para.space_after, _para.line_spacing,
               _para.right_indent, False, _para.keep, _para.keep_next,
-              list(_para.tab_stops), _next_style_name
-            )  # Inherit paragraph geometry, spacing, tab stops, and style on Enter (resetting page_break_before).
+              list(_para.tab_stops), _next_style_name, _inherited_marker
+            )  # Inherit paragraph geometry, spacing, tab stops, marker style, and style on Enter.
           _new_para._normalize()  # Merge adjacent runs on new paragraph.
           self.paragraphs.insert(_current_para + 1, _new_para)  # Insert new paragraph immediately below current one.
           _current_para += 1  # Move active paragraph index to new paragraph.
@@ -1062,17 +1134,18 @@ class _document_model(object):
       _result = _pos  # Return saved cursor coordinates for view sync.
     return _result
 
-
   def _style_at(self, _para_index, _char_offset):
-    #  Return an empty _text_run template matching the active character style at _char_offset.
+    # Return an empty _text_run template matching the active character style at _char_offset.
     _result = _text_run(u"", self.default_font, self.default_size)
     if 0 <= _para_index < len(self.paragraphs):
       _para = self.paragraphs[_para_index]
       if not _para.runs:
-        _named_props = None  # Check if the empty paragraph carries a named style (e.g. from next_style on Enter).
-        if getattr(_para, "style_name", None):
+        _para_style = getattr(_para, "style_name", None)
+        _lookup_style = _para_style if (_para_style and _para_style != DEFAULT_STYLE) else None
+        _named_props = None
+        if _lookup_style is not None:
           for _entry_name, _entry_props in self.styles:
-            if _entry_name == _para.style_name:
+            if _entry_name == _lookup_style:
               _named_props = _entry_props
         if _named_props is not None:
           _result = _text_run(
@@ -1087,12 +1160,26 @@ class _document_model(object):
             bool(_named_props.get("strike", False))  # Inherit strikethrough when typing into empty styled line.
           )
         else:
-          # Inherit character style from the nearest preceding non-empty paragraph when unstyled.
+          # Inherit character style from the nearest preceding non-empty paragraph, or Normal defaults at top.
           _previous_index = _para_index - 1
           while _previous_index >= 0 and not self.paragraphs[_previous_index].runs:
             _previous_index -= 1
           if _previous_index >= 0:
             _result = self.paragraphs[_previous_index].runs[-1]._clone(u"")
+          else:
+            for _entry_name, _entry_props in self.styles:
+              if _entry_name == DEFAULT_STYLE:
+                _result = _text_run(
+                  u"",
+                  _entry_props.get("font", self.default_font),
+                  _entry_props.get("size", self.default_size),
+                  bool(_entry_props.get("bold", False)),
+                  bool(_entry_props.get("italic", False)),
+                  bool(_entry_props.get("underline", False)),
+                  _entry_props.get("rgba", None),
+                  "normal", "", False,
+                  bool(_entry_props.get("strike", False))
+                )
       else:
         _cursor = 0
         _chosen = _para.runs[-1]
@@ -1324,12 +1411,23 @@ class _document_window(Gtk.Window):
     return
 
   def _active_style(self):
-    # Return the pending typing style or the character style under the active caret.
+    # Return the pending typing style, selected list marker style, or character style under the active caret.
     if self._pending_style is not None:
       _result = self._pending_style._clone(u"")
     else:
-      _start_pos, _ = self._get_model_selection()
-      _result = self._model._style_at(*_start_pos)
+      _marker_paras, _has_text = self._get_selected_marker_paragraphs()
+      if _marker_paras and not _has_text:
+        _first_idx = _marker_paras[0]
+        _para = self._model.paragraphs[_first_idx]
+        if getattr(_para, "list_marker_style", None) is not None:
+          _result = _para.list_marker_style._clone(u"")
+        elif len(_para.runs) > 0:
+          _result = _para.runs[0]._clone(u"")
+        else:
+          _result = self._model._style_at(_first_idx, 0)
+      else:
+        _start_pos, _ = self._get_model_selection()
+        _result = self._model._style_at(*_start_pos)
     return _result
 
   def _add_file_filters(self, _dialog):
@@ -1403,28 +1501,28 @@ class _document_window(Gtk.Window):
 
   def _apply_page_geometry(self):
     # Resize the editor sheet and margins at 96 DPI only when paper size or margins change.
-    _pixels_per_twip = 96.0 / 1440.0
-    _sheet_width = max(200, int(round(float(self._model.paper_width) * _pixels_per_twip)))
-    _sheet_height = max(200, int(round(float(self._model.paper_height) * _pixels_per_twip)))
-    _left_pixels = max(0, int(round(float(self._model.margin_left) * _pixels_per_twip)))
-    _right_pixels = max(0, int(round(float(self._model.margin_right) * _pixels_per_twip)))
-    _top_pixels = max(0, int(round(float(self._model.margin_top) * _pixels_per_twip)))
-    _bottom_pixels = max(0, int(round(float(self._model.margin_bottom) * _pixels_per_twip)))
+    _pixels_per_twip = 96.0 / 1440.0  # Convert twips (1440 per inch) to 96-DPI screen pixels.
+    _sheet_width = max(200, int(round(float(self._model.paper_width) * _pixels_per_twip)))  # Sheet width in px.
+    _sheet_height = max(200, int(round(float(self._model.paper_height) * _pixels_per_twip)))  # Sheet height in px.
+    _left_pixels = max(0, int(round(float(self._model.margin_left) * _pixels_per_twip)))  # Left margin in px.
+    _right_pixels = max(0, int(round(float(self._model.margin_right) * _pixels_per_twip)))  # Right margin in px.
+    _top_pixels = max(0, int(round(float(self._model.margin_top) * _pixels_per_twip)))  # Top margin in px.
+    _bottom_pixels = max(0, int(round(float(self._model.margin_bottom) * _pixels_per_twip)))  # Bottom margin in px.
     _geom_key = (_sheet_width, _sheet_height, _left_pixels, _right_pixels, _top_pixels, _bottom_pixels)
     if getattr(self, "_applied_geom", None) != _geom_key:
-      self._applied_geom = _geom_key
-      self._page_box.set_size_request(_sheet_width, -1)
-      self._textview._set_sheet_width(_sheet_width)
-      self._textview.set_size_request(_sheet_width, _sheet_height)
-      self._textview.set_left_margin(_left_pixels)
-      self._textview.set_right_margin(_right_pixels)
-      self._textview.set_top_margin(_top_pixels)
-      self._textview.set_bottom_margin(_bottom_pixels)
-      self._textview.set_indent(0)
-      self._textview.set_wrap_mode(Gtk.WrapMode.NONE)
-      self._textview.set_wrap_mode(Gtk.WrapMode.WORD_CHAR)
-      self._textview.queue_resize()
-      self._page_box.queue_resize()
+      self._applied_geom = _geom_key  # Cache applied geometry to skip redundant GTK layout passes.
+      self._page_box.set_size_request(_sheet_width, -1)  # Set outer paper container width in pixels.
+      self._textview._set_sheet_width(_sheet_width)  # Enforce exact sheet width on _page_text_view.
+      self._textview.set_size_request(_sheet_width, _sheet_height)  # Set minimum paper sheet dimensions.
+      self._textview.set_left_margin(_left_pixels)  # Apply sheet left margin in pixels.
+      self._textview.set_right_margin(_right_pixels)  # Apply sheet right margin in pixels.
+      self._textview.set_top_margin(_top_pixels)  # Apply sheet top margin in pixels.
+      self._textview.set_bottom_margin(_bottom_pixels)  # Apply sheet bottom margin in pixels.
+      self._textview.set_indent(0)  # Reset widget-level first-line indent before paragraph layout pass.
+      self._textview.set_wrap_mode(Gtk.WrapMode.NONE)  # Toggle wrap mode to force Pango line re-measurement.
+      self._textview.set_wrap_mode(Gtk.WrapMode.WORD_CHAR)  # Restore word/character wrapping for the new width.
+      self._textview.queue_resize()  # Queue layout recalculation on the text view.
+      self._page_box.queue_resize()  # Queue layout recalculation on the centered page box.
     _result = (_sheet_width, _sheet_height)
     return _result
 
@@ -1456,7 +1554,11 @@ class _document_window(Gtk.Window):
     elif _word == "u" and _val is not None:
       _state["in_header"] = False
       _code = _val + 65536 if _val < 0 else _val  # Convert signed 16-bit RTF Unicode value.
-      self._append_rtf_char(_unichr(_code), _state)
+      if 0 <= _code <= sys.maxunicode and not (0xD800 <= _code <= 0xDFFF):
+        _uni_char = _unichr(_code)  # Decode valid Unicode scalar value.
+      else:
+        _uni_char = u"\ufffd"  # Replace out-of-range or surrogate code points safely.
+      self._append_rtf_char(_uni_char, _state)
       _state["skip_chars"] = _state.get("uc", 1)  # Skip ANSI fallback characters following \uN.
     elif _word == "uc" and _val is not None:
       _state["uc"] = max(0, _val)  # Update count of ANSI fallback chars after Unicode escapes.
@@ -1496,7 +1598,48 @@ class _document_window(Gtk.Window):
       _state["in_header"] = False
       _resolved_style = _style_map.get(_val, None) if _style_map is not None else None
       _state["style_name"] = _resolved_style  # Record active named style from \stylesheet.
-      self._model.paragraphs[-1].style_name = _resolved_style  # Apply named style to active paragraph.
+      _para = self._model.paragraphs[-1]
+      _para.style_name = _resolved_style  # Apply named style to active paragraph.
+      if _resolved_style is not None:
+        _matched_props = None
+        _s_idx = 0
+        while _s_idx < len(self._model.styles) and _matched_props is None:
+          if self._model.styles[_s_idx][0] == _resolved_style:
+            _matched_props = self._model.styles[_s_idx][1]
+          _s_idx += 1
+        if _matched_props is not None:
+          _style_align = _matched_props.get("align", "left")
+          _style_left = int(_matched_props.get("left_indent", 0))
+          _style_first = int(_matched_props.get("first_indent", 0))
+          _style_right = int(_matched_props.get("right_indent", 0))
+          _style_before = int(_matched_props.get("space_before", 0))
+          _style_after = int(_matched_props.get("space_after", 0))
+          _style_line = max(240, int(_matched_props.get("line_spacing", 240)))
+          _style_keep_next = bool(_matched_props.get("keep_next", False))
+          _style_page_break = bool(_matched_props.get("page_break_before", False))
+          _style_list = _matched_props.get("list_style", "none")
+          _style_tabs = list(_matched_props.get("tab_stops", []))
+          _state["align"] = _style_align
+          _state["left_indent"] = _style_left
+          _state["first_indent"] = _style_first
+          _state["right_indent"] = _style_right
+          _state["space_before"] = _style_before
+          _state["space_after"] = _style_after
+          _state["line_spacing"] = _style_line
+          _state["keep_next"] = _style_keep_next
+          _state["page_break_before"] = _style_page_break
+          _state["tab_stops"] = list(_style_tabs)
+          _para.align = _style_align
+          _para.left_indent = _style_left
+          _para.first_indent = _style_first
+          _para.right_indent = _style_right
+          _para.space_before = _style_before
+          _para.space_after = _style_after
+          _para.line_spacing = _style_line
+          _para.keep_next = _style_keep_next
+          _para.page_break_before = _style_page_break
+          _para.list_style = _style_list
+          _para.tab_stops = list(_style_tabs)
     elif _word == "plain":
       _state["font"] = self._model.default_font  # Reset all character attributes to defaults.
       _state["size"] = self._model.default_size
@@ -1633,6 +1776,49 @@ class _document_window(Gtk.Window):
     _result = None
     return _result
 
+  def _apply_selected_char_attrs(self, **_attrs):
+    # Apply character attributes to selected list markers, selected body runs, or pending typing style.
+    _marker_paras, _has_text = self._get_selected_marker_paragraphs()
+    _start_pos, _end_pos = self._get_model_selection()
+    if _marker_paras or _start_pos != _end_pos:
+      _bounds = self._buffer.get_selection_bounds()
+      _saved_span = None
+      if _marker_paras and len(_bounds) == 2:
+        _b_start, _b_end = _bounds
+        _saved_span = (
+          (_b_start.get_line(), _b_start.get_line_offset()),
+          (_b_end.get_line(), _b_end.get_line_offset())
+        )
+      _undo_pos = (_marker_paras[0], 0) if _marker_paras else _start_pos
+      self._model._push_undo(_undo_pos)
+      if _marker_paras:
+        self._model._apply_marker_style(_marker_paras, **_attrs)
+      if _start_pos != _end_pos:
+        self._model._apply_run_style(*(_start_pos + _end_pos), **_attrs)
+      if _saved_span is not None:
+        self._sync_view_from_model()
+        _res_start = self._buffer.get_iter_at_line_offset(_saved_span[0][0], _saved_span[0][1])
+        _res_end = self._buffer.get_iter_at_line_offset(_saved_span[1][0], _saved_span[1][1])
+        _it_start = _res_start[1] if isinstance(_res_start, tuple) else _res_start
+        _it_end = _res_end[1] if isinstance(_res_end, tuple) else _res_end
+        self._syncing_view = True
+        try:
+          self._buffer.select_range(_it_start, _it_end)
+        finally:
+          self._syncing_view = False
+        self._sync_toolbar_to_cursor()
+      else:
+        self._sync_view_from_model(_start_pos, _end_pos)
+    else:
+      _style = self._active_style()
+      for _key, _val in _attrs.items():
+        setattr(_style, _key, _val)
+      self._pending_style = _style
+      self._pending_style_is_named = False
+      self._sync_toolbar_to_cursor()
+    _result = None
+    return _result
+
   def _build_list_style_combo(self):
     # Build a Gtk.ComboBox storing list style codes in column 0 and display labels in column 1.
     _styles = [
@@ -1711,12 +1897,12 @@ class _document_window(Gtk.Window):
       _raw_left = int(_props.get("left_indent", 0))
       _raw_first = int(_props.get("first_indent", 0))
       if _style_list != "none":
-        _pn_style_tag = {
+        _numbering_style_tag = {
           "bullet": "\\pnlvlblt", "dec": "\\pnlvlbody\\pndec",
           "lcltr": "\\pnlvlbody\\pnlcltr", "ucltr": "\\pnlvlbody\\pnucltr",
           "lcrm": "\\pnlvlbody\\pnlcrm", "ucrm": "\\pnlvlbody\\pnucrm"
         }.get(_style_list, "\\pnlvlbody\\pndec")
-        _parts.append("{\\*\\pn" + _pn_style_tag + "}")  # Wrap list metadata in a standard RTF destination group.
+        _parts.append("{\\*\\pn" + _numbering_style_tag + "}")  # Wrap list metadata in a standard RTF destination group.
         _left_ind = max(0, _raw_left + 720)  # Convert internal list offset to RTF left-margin twips.
         _first_ind = _raw_first - 360  # Convert internal first-line offset to RTF hanging twips.
       else:
@@ -2042,10 +2228,12 @@ class _document_window(Gtk.Window):
     return _result
 
   def _build_tabs(self, _para, _is_list, _dpi=96.0):
-    # Build a Pango.TabArray at _dpi combining custom paragraph tab stops with 0.5-inch default grid stops.
+    # Build a Pango.TabArray at _dpi aligned to ruler coordinates for indented and list paragraphs.
     _units_per_twip = float(_dpi) / 1440.0
     _default_tab = int(round(720.0 * _units_per_twip))
     _half_tab = int(round(360.0 * _units_per_twip))
+    _user_left_units = int(round(float(getattr(_para, "left_indent", 0)) * _units_per_twip))
+    _user_first_units = int(round(float(getattr(_para, "first_indent", 0)) * _units_per_twip))
     _align_map = {
       "left": Pango.TabAlign.LEFT,
       "center": getattr(Pango.TabAlign, "CENTER", Pango.TabAlign.LEFT),
@@ -2053,31 +2241,40 @@ class _document_window(Gtk.Window):
       "decimal": getattr(Pango.TabAlign, "DECIMAL", Pango.TabAlign.LEFT)
     }
 
+    # Pango measures tab stops from the line's left start (left_margin + first_indent).
+    _line_origin = (_half_tab + _user_left_units + _user_first_units) if _is_list else (_user_left_units + _user_first_units)
+    _min_rel_pos = (_half_tab - _user_first_units) if _is_list else 1
+
     _stops = []
     if _is_list:
-      _stops.append((Pango.TabAlign.LEFT, _half_tab))
+      _marker_tab = max(1, _half_tab - _user_first_units)
+      _stops.append((Pango.TabAlign.LEFT, _marker_tab))  # Advance from list marker to list body column.
 
     _custom_stops = getattr(_para, "tab_stops", [])
-    _last_pos = _half_tab if _is_list else 0
+    _last_pos = _min_rel_pos if _is_list else 0
     for _pos_twips, _tab_align in _custom_stops:
-      _pos_units = max(0, int(round(float(_pos_twips) * _units_per_twip)))
-      if not _is_list or _pos_units > _half_tab:
-        _stops.append((_align_map.get(_tab_align, Pango.TabAlign.LEFT), _pos_units))
-        _last_pos = max(_last_pos, _pos_units)
+      _ruler_units = int(round(float(_pos_twips) * _units_per_twip))
+      _rel_units = _ruler_units - _line_origin
+      if _rel_units > (_min_rel_pos if _is_list else 0):
+        _stops.append((_align_map.get(_tab_align, Pango.TabAlign.LEFT), _rel_units))
+        _last_pos = max(_last_pos, _rel_units)
 
-    # Pad with standard 0.5-inch default tab stops past the final custom stop.
-    _next_grid = ((_last_pos // _default_tab) + 1) * _default_tab
+    # Pad with standard 0.5-inch default grid stops aligned to ruler inch/half-inch marks.
+    _abs_cursor = _line_origin + _last_pos
+    _next_abs_grid = ((_abs_cursor // _default_tab) + 1) * _default_tab
     _pad_count = 0
     while _pad_count < 16:
-      _stops.append((Pango.TabAlign.LEFT, _next_grid))
-      _next_grid += _default_tab
-      _pad_count += 1
+      _rel_grid = _next_abs_grid - _line_origin
+      if _rel_grid > (_min_rel_pos if _is_list else 0):
+        _stops.append((Pango.TabAlign.LEFT, _rel_grid))
+        _pad_count += 1
+      _next_abs_grid += _default_tab
 
     _tab_array = Pango.TabArray.new(len(_stops), True)
     for _idx, (_pango_align, _x_pos) in enumerate(_stops):
       _tab_array.set_tab(_idx, _pango_align, _x_pos)
     _result = _tab_array
-    return _tab_array
+    return _result
 
   def _choose_text_color(self, _parent_window, _initial_rgba):
     # Show a shared Colour chooser dialog with an Automatic (default black) checkbox and return (confirmed, rgba).
@@ -2400,7 +2597,10 @@ class _document_window(Gtk.Window):
 
     # Named paragraph style combo box populated in order from PARAGRAPH_STYLES.
     self._style_combo = Gtk.ComboBoxText()
-    self._style_combo.set_size_request(124, -1)  # Lock width so hover CSS cannot shrink it.
+    self._style_combo.set_size_request(140, -1)  # Lock minimum and natural width so hover CSS cannot resize it.
+    for _cell in self._style_combo.get_cells():
+      if isinstance(_cell, Gtk.CellRendererText):
+        _cell.set_property("ellipsize", Pango.EllipsizeMode.END)  # Prevent long style names from inflating natural width.
     self._style_combo.set_tooltip_text("Paragraph Style")
     for _index, (_style_name, _style_props) in enumerate(PARAGRAPH_STYLES):
       self._style_combo.append_text(_style_name)
@@ -2419,7 +2619,10 @@ class _document_window(Gtk.Window):
 
     # Font family combo box populated from Pango system font families, excluding EXCLUDED_FONTS prefixes.
     self._font_combo = Gtk.ComboBoxText()
-    self._font_combo.set_size_request(192, -1)  # Lock width so hover CSS cannot shrink it.
+    self._font_combo.set_size_request(156, -1)  # Lock minimum and natural width so hover CSS cannot resize it.
+    for _cell in self._font_combo.get_cells():
+      if isinstance(_cell, Gtk.CellRendererText):
+        _cell.set_property("ellipsize", Pango.EllipsizeMode.END)  # Prevent long font names from inflating natural width.
     _pango_context = self.get_pango_context()
     _excluded_prefixes = tuple(_prefix.lower() for _prefix in EXCLUDED_FONTS)  # Normalize excluded prefixes for case-insensitive matching.
     _families = []  # Collect available system font family names.
@@ -3001,18 +3204,18 @@ class _document_window(Gtk.Window):
         elif _stripped.startswith("\\pntext"):
           _para = self._model.paragraphs[-1]  # Fallback list detection from legacy \pntext groups.
           if _para.list_style == "none":
-            _pn_style, _pn_start = self._infer_list_from_pntext(_group_body)  # Unpack style and starting number.
-            if _pn_style is not None:
-              _para.list_style, _para.list_start = _pn_style, _pn_start  # Apply inferred list properties.
+            _numbering_style, _numbering_start = self._infer_list_from_number_text(_group_body)  # Unpack style and starting number.
+            if _numbering_style is not None:
+              _para.list_style, _para.list_start = _numbering_style, _numbering_start  # Apply inferred list properties.
               if _state.get("left_indent", 0) == 0 and len(self._model.paragraphs) > 1:
                 if self._model.paragraphs[-2].list_style != "none":
                   _state["left_indent"] = 720  # Inherit standard 720-twip list margin when WordPad omits \pard.
           _index = _sub_end + 1  # Advance scanner past the closing brace of \pntext group.
         elif _stripped.startswith("\\*\\pn") or _stripped.startswith("\\pn"):
-          _pn_info = self._parse_rtf_pn_group(_group_body)  # Parse paragraph numbering/bullet metadata.
-          if _pn_info[0] is not None:
+          _numbering_info = self._parse_rtf_numbering_group(_group_body, _font_map, _color_map)  # Parse list & marker style.
+          if _numbering_info[0] is not None:
             _para = self._model.paragraphs[-1]  # Target active paragraph for list formatting.
-            _para.list_style, _para.list_start = _pn_info  # Apply parsed list style and start number.
+            _para.list_style, _para.list_start, _para.list_marker_style = _numbering_info  # Apply list properties.
           _index = _sub_end + 1  # Advance scanner past the closing brace of \pn group.
         elif _stripped.startswith("\\*\\") or _stripped.startswith("\\info"):
           if _state.get("in_header", False) and not _stripped.startswith("\\*\\generator"):
@@ -3341,6 +3544,37 @@ class _document_window(Gtk.Window):
       _insert_iter = self._buffer.get_iter_at_mark(self._buffer.get_insert())
       _pos = self._iter_to_model_pos(_insert_iter)
       _result = (_pos, _pos)
+    return _result
+
+  def _get_selected_marker_paragraphs(self):
+    # Return (marker_para_indices, has_body_text_selected) for the active Gtk.TextBuffer selection.
+    _marker_paras = []
+    _has_text = False
+    _bounds = self._buffer.get_selection_bounds()
+    if len(_bounds) == 2:
+      _start_iter, _end_iter = _bounds
+      if _start_iter.compare(_end_iter) > 0:
+        _start_iter, _end_iter = _end_iter, _start_iter
+      _start_line = _start_iter.get_line()
+      _end_line = _end_iter.get_line()
+      _start_col = _start_iter.get_line_offset()
+      _end_col = _end_iter.get_line_offset()
+      _para_idx = max(0, _start_line)
+      _last_idx = min(_end_line, len(self._para_line_map) - 1)
+      while _para_idx <= _last_idx:
+        _para = self._model.paragraphs[_para_idx]
+        _marker_len = self._para_line_map[_para_idx][1]
+        _para_len = _para._length()
+        _line_from = _start_col if _para_idx == _start_line else 0
+        _line_to = _end_col if _para_idx == _end_line else (_marker_len + _para_len)
+        if _marker_len > 0 and _para.list_style != "none":
+          _visible_marker_len = max(1, _marker_len - 1)
+          if _line_from < _visible_marker_len and _line_to > _line_from:
+            _marker_paras.append(_para_idx)
+        if _line_to > _marker_len and _line_to > _line_from:
+          _has_text = True
+        _para_idx += 1
+    _result = (_marker_paras, _has_text)
     return _result
 
   def _get_run_tags(self, _run):
@@ -3710,7 +3944,7 @@ class _document_window(Gtk.Window):
 
   def _on_color_button_clicked(self, _widget):
     # Open the shared Colour chooser dialog for the toolbar Colour button and apply to selection or pending style.
-    _current_style = self._active_style()  # Inspect active character style at cursor or selection start.
+    _current_style = self._active_style()  # Inspect active character style at cursor, marker, or selection start.
     _confirmed, _rgba = self._choose_text_color(self, _current_style.rgba)  # Run shared colour chooser.
     if _confirmed:
       if _rgba is None:
@@ -3719,16 +3953,7 @@ class _document_window(Gtk.Window):
         )  # Reset toolbar colour swatch to default black.
       else:
         self._current_rgba.red, self._current_rgba.green, self._current_rgba.blue, self._current_rgba.alpha = _rgba
-      _start_pos, _end_pos = self._get_model_selection()  # Fetch active selection or collapsed caret position.
-      if _start_pos != _end_pos:
-        self._model._push_undo(_start_pos)  # Snapshot document before applying colour change.
-        self._model._apply_run_style(*(_start_pos + _end_pos), rgba=_rgba)  # Apply colour or automatic None.
-        self._sync_view_from_model(_start_pos, _end_pos)  # Re-render text view while preserving selection.
-      else:
-        _style = self._active_style()  # Clone active style for upcoming typed characters.
-        _style.rgba = _rgba  # Set pending colour or automatic None.
-        self._pending_style = _style
-        self._pending_style_is_named = False
+      self._apply_selected_char_attrs(rgba=_rgba)
     _result = None
     return _result
 
@@ -4177,7 +4402,7 @@ class _document_window(Gtk.Window):
     return _result
 
   def _sync_view_from_model(self, _cursor_pos=None, _selection_bound=None):
-    #  Rebuild the Gtk.TextBuffer from self._model and restore cursor, scroll position, tags, and tab stops.
+    # Rebuild the Gtk.TextBuffer from self._model and restore cursor, scroll position, tags, and tab stops.
     self._syncing_view = True  # Suppress buffer signal handlers during programmatic rebuild.
     _vadj = self._scrolled.get_vadjustment() if getattr(self, "_scrolled", None) is not None else None
     _saved_vscroll = _vadj.get_value() if _vadj is not None else 0.0  # Preserve vertical scroll offset across rebuild.
@@ -4211,13 +4436,19 @@ class _document_window(Gtk.Window):
         _mark_start = _buffer.get_iter_at_offset(_line_start)  # Locate start of inserted marker.
         _mark_end = _buffer.get_iter_at_offset(_line_start + _marker_len)  # Locate end of inserted marker.
         _buffer.apply_tag_by_name("list_marker", _mark_start, _mark_end)  # Protect list marker from editing.
-        if len(_para.runs) > 0:
+        _explicit_marker = getattr(_para, "list_marker_style", None)
+        if _explicit_marker is not None:
+          _marker_style = _explicit_marker._clone(u"")  # Use explicit bullet/number style template when configured.
+        elif len(_para.runs) > 0:
           _marker_style = _para.runs[0]._clone(u"")  # Inherit font family, size, and colour from first run.
-          _marker_style.underline = False  # Keep bullet/number un-underlined.
-          _marker_style.strike = False  # Keep bullet/number unstruck.
-          _marker_style.script = "normal"  # Keep bullet/number on normal baseline.
-          for _tag in self._get_run_tags(_marker_style):
-            _buffer.apply_tag(_tag, _mark_start, _mark_end)  # Apply styled tags to list marker.
+        else:
+          _marker_style = self._model._style_at(_para_index, 0)  # Fall back to active style on empty list lines.
+        _marker_style.underline = False  # Keep bullet/number un-underlined.
+        _marker_style.strike = False  # Keep bullet/number unstruck.
+        _marker_style.hidden = False  # Keep bullet/number visible in editor buffer.
+        _marker_style.script = "normal"  # Keep bullet/number on normal baseline.
+        for _tag in self._get_run_tags(_marker_style):
+          _buffer.apply_tag(_tag, _mark_start, _mark_end)  # Apply styled tags to list marker.
 
       _char_offset = _line_start + _marker_len  # Start offset for user-editable paragraph text.
       for _run in _para.runs:
@@ -4274,7 +4505,7 @@ class _document_window(Gtk.Window):
         for _tag in self._get_run_tags(_empty_style):
           _buffer.apply_tag(_tag, _p_start, _p_end)  # Size empty line caret and line height to match style.
 
-    # Update TextView default margins from the final paragraph so an empty trailing line positions the caret accurately.
+    # Update TextView default margins and justification from the final paragraph so empty trailing lines align accurately.
     if len(self._model.paragraphs) > 0:
       _last_para = self._model.paragraphs[-1]  # Inspect trailing paragraph in document model.
       _last_is_list = (_last_para.list_style != "none")
@@ -4295,6 +4526,9 @@ class _document_window(Gtk.Window):
       self._textview.set_left_margin(_last_left_px)  # Ensure empty trailing line places caret at exact left indent.
       self._textview.set_right_margin(_last_right_px)  # Ensure empty trailing line honours right indent.
       self._textview.set_indent(_last_first_px)  # Ensure empty trailing line honours first-line indent.
+      self._textview.set_justification(
+        _justify_map.get(_last_para.align, Gtk.Justification.LEFT)
+      )  # Ensure empty trailing line places caret at center, right, or justified position immediately.
 
     if _cursor_pos is not None:
       _ins_iter = self._model_pos_to_iter(_cursor_pos[0], _cursor_pos[1])  # Map target cursor position to TextIter.
@@ -4311,7 +4545,7 @@ class _document_window(Gtk.Window):
       self._ruler_bar.queue_draw()  # Redraw ruler markers to reflect active paragraph tab stops and indents.
 
     def _restore_scroll_and_cursor():
-      #  Restore prior scroll offset first, then nudge only if the caret scrolled out of view.
+      # Restore prior scroll offset first, then nudge only if the caret scrolled out of view.
       if _vadj is not None:
         _max_scroll = max(0.0, _vadj.get_upper() - _vadj.get_page_size())  # Clamp scroll within valid adjustment bounds.
         _vadj.set_value(max(0.0, min(_max_scroll, _saved_vscroll)))  # Restore pre-rebuild vertical scroll position.
@@ -4324,9 +4558,24 @@ class _document_window(Gtk.Window):
     return _result
 
   def _sync_toolbar_to_cursor(self):
-    # Update toolbar widgets to reflect the text style and paragraph state at the cursor.
+    # Update toolbar widgets and empty-line caret font to reflect the active style at the cursor.
     self._updating_toolbar = True
     _style = self._active_style()
+    if getattr(self, "_caret_css_provider", None) is None:
+      self._caret_css_provider = Gtk.CssProvider()
+      self._textview.get_style_context().add_provider(
+        self._caret_css_provider,
+        Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION + 1
+      )
+    _safe_family = _style.font.replace('"', '\\"')
+    _caret_css = (
+      '.document-page { font-family: "' + _safe_family + '"; font-size: ' + format(_style.size, "g") + 'pt; }'
+    ).encode("utf-8")
+    try:
+      self._caret_css_provider.load_from_data(_caret_css)
+    except Exception:
+      pass
+
     _font_model = self._font_combo.get_model()
     _font_matched = False
     _font_index = 0
@@ -4413,18 +4662,9 @@ class _document_window(Gtk.Window):
     self._sync_view_from_model(_start_pos, _end_pos)
 
   def _toggle_char_attr(self, _attr, _value):
-    # Apply bold/italic/underline to the active selection or store it for upcoming typing.
+    # Apply bold/italic/underline to selected markers/text or store it for upcoming typing.
     if not self._updating_toolbar:
-      _start_pos, _end_pos = self._get_model_selection()  # Fetch current caret or selection bounds.
-      if _start_pos != _end_pos:
-        self._model._push_undo(_start_pos)  # Save an undo snapshot before changing run styles.
-        self._model._apply_run_style(*(_start_pos + _end_pos), **{_attr: _value})
-        self._sync_view_from_model(_start_pos, _end_pos)  # Refresh the view while preserving selection.
-      else:
-        _style = self._active_style()  # Clone active style for the next typed characters.
-        setattr(_style, _attr, _value)
-        self._pending_style = _style
-        self._pending_style_is_named = False
+      self._apply_selected_char_attrs(**{_attr: _value})
     return
 
   def _toggle_script(self, _mode, _active):
@@ -4836,38 +5076,19 @@ class _document_window(Gtk.Window):
 #       self._schedule_view_sync(_new_pos, _new_pos)
 
   def _on_font_combo_changed(self, _widget):
-    # Apply the selected font family to the selection or upcoming typing style.
+    # Apply the selected font family to selected markers, selected text, or upcoming typing style.
     if not self._updating_toolbar:
       _family = _widget.get_active_text()
       if _family:
-        _start_pos, _end_pos = self._get_model_selection()
-        if _start_pos != _end_pos:
-          self._model._push_undo(_start_pos)
-          self._model._apply_run_style(*(_start_pos + _end_pos), font=_family)
-          self._sync_view_from_model(_start_pos, _end_pos)
-        else:
-          _style = self._active_style()
-          _style.font = _family
-          self._pending_style = _style
-          self._pending_style_is_named = False
+        self._apply_selected_char_attrs(font=_family)
     return
 
   def _on_size_combo_changed(self, _widget):
-    # Apply the selected point size to the active selection or upcoming typing style.
+    # Apply the selected point size to selected markers, selected text, or upcoming typing style.
     if not self._updating_toolbar:
       _size_txt = _widget.get_active_text()  # Read chosen font size string from combo box.
       if _size_txt:
-        _size = float(_size_txt)
-        _start_pos, _end_pos = self._get_model_selection()  # Fetch current caret or selection bounds.
-        if _start_pos != _end_pos:
-          self._model._push_undo(_start_pos)  # Save an undo snapshot before changing font size.
-          self._model._apply_run_style(*(_start_pos + _end_pos), size=_size)
-          self._sync_view_from_model(_start_pos, _end_pos)  # Refresh the view while preserving selection.
-        else:
-          _style = self._active_style()  # Clone active style for the next typed characters.
-          _style.size = _size
-          self._pending_style = _style
-          self._pending_style_is_named = False
+        self._apply_selected_char_attrs(size=float(_size_txt))
     return
 
   def _on_align_toggled(self, _widget, _align):
@@ -5185,12 +5406,23 @@ class _document_window(Gtk.Window):
     return _result
 
   def _on_textview_key_press(self, _widget, _event):
-    # Delete selections in one model step and handle Backspace, Delete, and Left across markers.
+    # Handle CUA clipboard shortcuts (Shift+Del, Ctrl+Ins, Shift+Ins) and Backspace/Delete/Left across markers.
     _handled = False
     _keyval = _event.keyval
     _shift_held = bool(_event.state & Gdk.ModifierType.SHIFT_MASK)
+    _ctrl_held = bool(_event.state & Gdk.ModifierType.CONTROL_MASK)
     _bounds = self._buffer.get_selection_bounds()
-    if _keyval in (Gdk.KEY_BackSpace, Gdk.KEY_Delete) and len(_bounds) == 2:
+
+    if _keyval == Gdk.KEY_Delete and _shift_held and not _ctrl_held:
+      self._on_cut(_widget)
+      _handled = True
+    elif _keyval == Gdk.KEY_Insert and _ctrl_held and not _shift_held:
+      self._on_copy(_widget)
+      _handled = True
+    elif _keyval == Gdk.KEY_Insert and _shift_held and not _ctrl_held:
+      self._on_paste(_widget)
+      _handled = True
+    elif _keyval in (Gdk.KEY_BackSpace, Gdk.KEY_Delete) and len(_bounds) == 2:
       _start_pos, _end_pos = self._get_model_selection()
       if _start_pos != _end_pos:
         self._model._push_undo(_start_pos)
@@ -5248,7 +5480,7 @@ class _document_window(Gtk.Window):
     return _result
 
   def _on_buffer_mark_set(self, _buffer, _location, _mark):
-    # Keep cursor out of protected list markers, break undo coalescing, and sync toolbar.
+    # Keep cursor out of protected list markers, break undo coalescing, sync toolbar, and redraw ruler.
     if not self._syncing_view and _mark.get_name() == "insert":
       if len(self._buffer.get_selection_bounds()) != 2:
         _para_index = _location.get_line()
@@ -5267,6 +5499,8 @@ class _document_window(Gtk.Window):
       self._pending_style = None
       self._pending_style_is_named = False
       self._sync_toolbar_to_cursor()
+      if getattr(self, "_ruler_bar", None) is not None:
+        self._ruler_bar.queue_draw()  # Refresh ruler tab stops when moving between paragraphs.
 
   def _on_toggle_show_hidden(self, _widget):
     # Toggle visibility of hidden text (\v) in the editor buffer.
@@ -5360,11 +5594,13 @@ class _document_window(Gtk.Window):
             _segment = _run.text[_overlap_start - _run_cursor:_overlap_end - _run_cursor]  # Slice overlapping text.
             _copied_runs.append(_run._clone(_segment))  # Clone run styling onto sliced text.
           _run_cursor = _run_end  # Advance offset to start of next run.
+        _marker_template = getattr(_paragraph_item, "list_marker_style", None)
         _para_meta = {
           "style_name": getattr(_paragraph_item, "style_name", None),
           "align": _paragraph_item.align,
           "list_style": _paragraph_item.list_style,
           "list_start": _paragraph_item.list_start,
+          "list_marker_style": _marker_template._clone(u"") if _marker_template is not None else None,
           "left_indent": _paragraph_item.left_indent,
           "first_indent": _paragraph_item.first_indent,
           "right_indent": _paragraph_item.right_indent,
@@ -5376,7 +5612,7 @@ class _document_window(Gtk.Window):
           "keep_next": _paragraph_item.keep_next,
           "tab_stops": list(_paragraph_item.tab_stops),
           "runs": _copied_runs
-        }  # Snapshot paragraph style, geometry, list state, spacing, pagination flags, tab stops, and runs.
+        }  # Snapshot paragraph style, geometry, list state, marker style, spacing, pagination flags, and runs.
         _styled_paragraphs.append(_para_meta)  # Append paragraph snapshot to internal clipboard cache.
 
       _plain_text = u"\n".join(_plain_chunks)  # Join selected paragraph lines with newlines.
@@ -5423,6 +5659,8 @@ class _document_window(Gtk.Window):
             _target_para.align = _para_meta["align"]  # Restore copied paragraph alignment.
             _target_para.list_style = _para_meta["list_style"]  # Restore copied list style.
             _target_para.list_start = _para_meta["list_start"]  # Restore copied list starting number.
+            _copied_marker = _para_meta.get("list_marker_style", None)
+            _target_para.list_marker_style = _copied_marker._clone(u"") if _copied_marker is not None else None
             _target_para.left_indent = _para_meta["left_indent"]  # Restore copied left indentation.
             _target_para.first_indent = _para_meta["first_indent"]  # Restore copied first-line indentation.
             _target_para.right_indent = _para_meta.get("right_indent", 0)  # Restore copied right indentation.
@@ -5650,28 +5888,10 @@ class _document_window(Gtk.Window):
         else:
           _script = "normal"  # Default to normal baseline mode.
 
-        _start_pos, _end_pos = self._get_model_selection()  # Fetch current caret or selection bounds.
-        if _start_pos != _end_pos:
-          self._model._push_undo(_start_pos)  # Save an undo snapshot before modifying run styles.
-          self._model._apply_run_style(
-            *(_start_pos + _end_pos),
-            font=_family, size=_size, bold=_bold, italic=_italic,
-            underline=_underline, strike=_strike, hidden=_hidden, script=_script
-          )  # Apply all chosen font and effect attributes to the selected text.
-          self._sync_view_from_model(_start_pos, _end_pos)  # Refresh the view while preserving selection.
-        else:
-          _style = self._active_style()  # Clone active style for upcoming typed characters.
-          _style.font = _family
-          _style.size = _size
-          _style.bold = _bold
-          _style.italic = _italic
-          _style.underline = _underline
-          _style.strike = _strike
-          _style.hidden = _hidden
-          _style.script = _script
-          self._pending_style = _style  # Store updated pending style for next keystrokes.
-          self._pending_style_is_named = False
-          self._sync_toolbar_to_cursor()  # Sync toolbar buttons with the updated style.
+        self._apply_selected_char_attrs(
+          font=_family, size=_size, bold=_bold, italic=_italic,
+          underline=_underline, strike=_strike, hidden=_hidden, script=_script
+        )  # Apply all chosen font and effect attributes to selected markers, text, or pending style.
     _dialog.destroy()  # Clean up dialog resources.
     _result = None
     return _result
@@ -6136,7 +6356,7 @@ class _document_window(Gtk.Window):
           u'weight="' + (u"bold" if _run.bold else u"normal") + u'"',
           u'style="' + (u"italic" if _run.italic else u"normal") + u'"',
           u'underline="' + (u"single" if _use_underline else u"none") + u'"',
-          u'strikethrough="' + (u"true" if getattr(_run, "strike", False) else u"false") + u'"'  # Render strikethrough.
+          u'strikethrough="' + (u"true" if getattr(_run, "strike", False) else u"false") + u'"'
         ]
         if _run.rgba is not None:
           _red_hex = format(int(round(_run.rgba[0] * 255)), "02x")
@@ -6157,17 +6377,22 @@ class _document_window(Gtk.Window):
       _left_margin_points = float(self._model.margin_left) / 20.0
       _user_left_points = float(_paragraph_item.left_indent) / 20.0
       _user_first_points = float(_paragraph_item.first_indent) / 20.0
+      _user_right_points = max(0.0, float(getattr(_paragraph_item, "right_indent", 0)) / 20.0)
       _list_left_points = _default_tab_pt if _is_list else 0.0
       _base_left_points = max(0.0, _left_margin_points + _list_left_points + _user_left_points)
-      _usable_width = max(1.0, _content_width - _list_left_points - _user_left_points)
+      _usable_width = max(1.0, _content_width - _list_left_points - _user_left_points - _user_right_points)
 
       _marker_entry = None
       if _is_list:
         _marker_layout = _context.create_pango_layout()
-        _base_marker_run = _paragraph_item.runs[0] if _paragraph_item.runs else self._model._style_at(_paragraph_index, 0)
+        _explicit_marker = getattr(_paragraph_item, "list_marker_style", None)
+        if _explicit_marker is not None:
+          _base_marker_run = _explicit_marker
+        elif _paragraph_item.runs:
+          _base_marker_run = _paragraph_item.runs[0]
+        else:
+          _base_marker_run = self._model._style_at(_paragraph_index, 0)
         _marker_run = _base_marker_run._clone(_base_marker_run.text)
-        _marker_run.bold = False
-        _marker_run.italic = False
         _marker_run.underline = False
         _marker_run.strike = False  # Keep printed list markers free of strikethrough formatting.
         _marker_run.hidden = False  # Keep printed list markers visible even when first run is hidden.
@@ -6183,17 +6408,18 @@ class _document_window(Gtk.Window):
         while _marker_right_offset >= _target_offset:
           _target_offset += _default_tab_pt
         _base_left_points = max(0.0, _left_margin_points + _target_offset)
-        _usable_width = max(1.0, _content_width - _target_offset)
+        _usable_width = max(1.0, _content_width - _target_offset - _user_right_points)
         _marker_entry = (_marker_layout, _marker_left_points)
+
 
       _layout = _context.create_pango_layout()
       _layout.set_wrap(Pango.WrapMode.WORD_CHAR)
       _layout.set_width(int(round(_usable_width * Pango.SCALE)))
 
       _base_pt = max([_run.size for _run in _paragraph_item.runs]) if _paragraph_item.runs else float(self._model.default_size)
-      _line_mult = max(1.0, float(getattr(_paragraph_item, "line_spacing", 240)) / 240.0)  # Compute line multiplier.
-      _extra_spacing_pango = int(round(max(0.0, (_line_mult - 1.0) * _base_pt) * float(Pango.SCALE)))  # Inter-line gap.
-      _layout.set_spacing(_extra_spacing_pango)  # Apply paragraph line spacing in Pango units.
+      _line_mult = max(1.0, float(getattr(_paragraph_item, "line_spacing", 240)) / 240.0)
+      _extra_spacing_pango = int(round(max(0.0, (_line_mult - 1.0) * _base_pt) * float(Pango.SCALE)))
+      _layout.set_spacing(_extra_spacing_pango)
 
       _alignment_map = {
         "left": Pango.Alignment.LEFT,
@@ -6203,7 +6429,6 @@ class _document_window(Gtk.Window):
       }
       _layout.set_alignment(_alignment_map.get(_paragraph_item.align, Pango.Alignment.LEFT))
       _layout.set_justify(_paragraph_item.align == "justify")
-
       _tab_align_map = {
         "left": Pango.TabAlign.LEFT,
         "center": getattr(Pango.TabAlign, "CENTER", Pango.TabAlign.LEFT),
@@ -6239,7 +6464,7 @@ class _document_window(Gtk.Window):
             _markup_chunks.append(_build_run_markup(_run, _run.text, True))
       if not _markup_chunks:
         _empty_run = self._model._style_at(_paragraph_index, 0)
-        _markup_chunks.append(_build_run_markup(_empty_run, u" ", False))
+        _markup_chunks.append(_build_run_markup(_empty_run, u"\u200b", False))
       _layout.set_markup(u"".join(_markup_chunks))
 
       _entries = [(_layout, _base_left_points)]
@@ -6250,7 +6475,7 @@ class _document_window(Gtk.Window):
       return _result
 
     def _begin_print(_print_operation, _context):
-      # Pre-measure every paragraph layout in 72-DPI points using physical page dimensions and paragraph spacing.
+      # Pre-measure every paragraph layout in 72-DPI points honoring \pagebb and \keepn pagination rules.
       del _pages[:]
       _active_setup = _context.get_page_setup()
       _physical_width_pt = float(_context.get_width())
@@ -6259,64 +6484,89 @@ class _document_window(Gtk.Window):
         _physical_width_pt += (
           float(_active_setup.get_left_margin(Gtk.Unit.POINTS))
           + float(_active_setup.get_right_margin(Gtk.Unit.POINTS))
-        )  # Add hardware left and right margins to reconstruct full sheet width in points.
+        )
         _physical_height_pt += (
           float(_active_setup.get_top_margin(Gtk.Unit.POINTS))
           + float(_active_setup.get_bottom_margin(Gtk.Unit.POINTS))
-        )  # Add hardware top and bottom margins to reconstruct full sheet height in points.
-      _chosen_dimensions[0] = (_physical_width_pt, _physical_height_pt)  # Store chosen physical page size in points.
-      _new_width_twips = int(round(_physical_width_pt * 20.0))  # Convert physical width back to twips.
-      _new_height_twips = int(round(_physical_height_pt * 20.0))  # Convert physical height back to twips.
+        )
+      _chosen_dimensions[0] = (_physical_width_pt, _physical_height_pt)
+      _new_width_twips = int(round(_physical_width_pt * 20.0))
+      _new_height_twips = int(round(_physical_height_pt * 20.0))
       if _new_width_twips != self._model.paper_width or _new_height_twips != self._model.paper_height:
-        _sel_start, _sel_end = self._get_model_selection()  # Save current selection before updating page size.
-        self._model._push_undo(_sel_start)  # Snapshot model before applying print-dialog page geometry.
+        _sel_start, _sel_end = self._get_model_selection()
+        self._model._push_undo(_sel_start)
         self._model.paper_width = _new_width_twips
         self._model.paper_height = _new_height_twips
         self._model.modified = True
-        self._sync_view_from_model(_sel_start, _sel_end)  # Re-wrap editor page to match chosen print paper size.
+        self._sync_view_from_model(_sel_start, _sel_end)
 
       _cairo_context = _context.get_cairo_context()
-      _margin_left_pt = float(self._model.margin_left) / 20.0  # Convert left margin from twips to 72-DPI points.
-      _margin_right_pt = float(self._model.margin_right) / 20.0  # Convert right margin from twips to 72-DPI points.
-      _margin_top_pt = float(self._model.margin_top) / 20.0  # Convert top margin from twips to 72-DPI points.
-      _margin_bottom_pt = float(self._model.margin_bottom) / 20.0  # Convert bottom margin from twips to 72-DPI points.
-      _content_width = max(1.0, _physical_width_pt - _margin_left_pt - _margin_right_pt)  # Compute printable width.
-      _content_height = max(1.0, _physical_height_pt - _margin_top_pt - _margin_bottom_pt)  # Compute printable height.
-      _current_page = []  # Accumulate (layout, left_pt, top_pt) tuples for the active page.
-      _cursor_vertical = _margin_top_pt  # Track vertical draw cursor in points from top of sheet.
+      _margin_left_pt = float(self._model.margin_left) / 20.0
+      _margin_right_pt = float(self._model.margin_right) / 20.0
+      _margin_top_pt = float(self._model.margin_top) / 20.0
+      _margin_bottom_pt = float(self._model.margin_bottom) / 20.0
+      _content_width = max(1.0, _physical_width_pt - _margin_left_pt - _margin_right_pt)
+      _content_height = max(1.0, _physical_height_pt - _margin_top_pt - _margin_bottom_pt)
 
+      # Pre-measure all paragraphs so \keepn chains can check combined block height cleanly.
+      _measured = []
       for _paragraph_index in range(len(self._model.paragraphs)):
-        _para_item = self._model.paragraphs[_paragraph_index]  # Fetch paragraph model for spacing and runs.
-        _space_before_pt = max(0.0, float(getattr(_para_item, "space_before", 0)) / 20.0)  # Space before in pt.
-        _space_after_pt = max(0.0, float(getattr(_para_item, "space_after", 0)) / 20.0)  # Space after in pt.
+        _para_item = self._model.paragraphs[_paragraph_index]
+        _space_before_pt = max(0.0, float(getattr(_para_item, "space_before", 0)) / 20.0)
+        _space_after_pt = max(0.0, float(getattr(_para_item, "space_after", 0)) / 20.0)
         _body_layout, _entries = _create_paragraph_entries(_context, _paragraph_index, _content_width)
         PangoCairo.update_layout(_cairo_context, _body_layout)
         _, _logical_rectangle = _body_layout.get_extents()
-        _paragraph_height = float(_logical_rectangle.height) / float(Pango.SCALE)  # Measure laid-out text height.
+        _paragraph_height = float(_logical_rectangle.height) / float(Pango.SCALE)
+        _measured.append((_para_item, _space_before_pt, _paragraph_height, _space_after_pt, _entries))
 
-        _effective_before_pt = _space_before_pt if _current_page else 0.0  # Suppress space-before at top of a page.
-        if _current_page and (_cursor_vertical + _effective_before_pt + _paragraph_height) > (_margin_top_pt + _content_height):
-          _pages.append(_current_page)  # Commit full page before starting a new page.
+      _current_page = []
+      _cursor_vertical = _margin_top_pt
+      _para_count = len(_measured)
+      for _paragraph_index in range(_para_count):
+        _para_item, _space_before_pt, _paragraph_height, _space_after_pt, _entries = _measured[_paragraph_index]
+        if _current_page and bool(getattr(_para_item, "page_break_before", False)):
+          _pages.append(_current_page)  # Honour \pagebb when not already at the top of a page.
           _current_page = []
           _cursor_vertical = _margin_top_pt
-          _effective_before_pt = 0.0  # Omit space-before at the top of the newly started page.
 
-        _cursor_vertical += _effective_before_pt  # Advance cursor by paragraph space-before.
+        _effective_before_pt = _space_before_pt if _current_page else 0.0
+        _required_height = _effective_before_pt + _paragraph_height
+        if bool(getattr(_para_item, "keep_next", False)) and (_paragraph_index + 1) < _para_count:
+          _chain_idx = _paragraph_index + 1
+          _chain_done = False
+          while _chain_idx < _para_count and not _chain_done:
+            _nxt_item, _nxt_before, _nxt_height, _nxt_after, _ = _measured[_chain_idx]
+            if _chain_idx > (_paragraph_index + 1) and bool(getattr(_nxt_item, "page_break_before", False)):
+              _chain_done = True
+            else:
+              _required_height += _measured[_chain_idx - 1][3] + _nxt_before + _nxt_height
+              if not bool(getattr(_nxt_item, "keep_next", False)) or _required_height >= _content_height:
+                _chain_done = True
+              _chain_idx += 1
+          _required_height = min(_required_height, _content_height)  # Cap oversized chains at one full page.
+
+        if _current_page and (_cursor_vertical + _required_height) > (_margin_top_pt + _content_height):
+          _pages.append(_current_page)
+          _current_page = []
+          _cursor_vertical = _margin_top_pt
+          _effective_before_pt = 0.0
+
+        _cursor_vertical += _effective_before_pt
         for _entry_layout, _entry_left in _entries:
           PangoCairo.update_layout(_cairo_context, _entry_layout)
-          _current_page.append((_entry_layout, _entry_left, _cursor_vertical))  # Place marker and body at same Y.
-        _cursor_vertical += _paragraph_height + _space_after_pt  # Advance cursor past paragraph and space-after.
+          _current_page.append((_entry_layout, _entry_left, _cursor_vertical))
+        _cursor_vertical += _paragraph_height + _space_after_pt
 
       if _current_page:
-        _pages.append(_current_page)  # Commit trailing non-empty page.
+        _pages.append(_current_page)
       if not _pages:
-        _pages.append([])  # Ensure print job always has at least one blank page.
-      _print_operation.set_n_pages(len(_pages))  # Report total page count to GTK print operation.
+        _pages.append([])
+      _print_operation.set_n_pages(len(_pages))
       return
 
-    def _draw_page(_print_operation, _context, _page_number):
-      # Render all pre-laid-out paragraphs assigned to the page onto the Cairo context.
-      _cairo_context = _context.get_cairo_context()
+    def _render_page_to_cairo(_cairo_context, _page_number):
+      # Render all pre-laid-out paragraphs assigned to _page_number onto a Cairo context.
       if 0 <= _page_number < len(_pages):
         for _layout, _position_horizontal, _position_vertical in _pages[_page_number]:
           _cairo_context.save()
@@ -6324,6 +6574,10 @@ class _document_window(Gtk.Window):
           PangoCairo.update_layout(_cairo_context, _layout)
           PangoCairo.show_layout(_cairo_context, _layout)
           _cairo_context.restore()
+
+    def _draw_page(_print_operation, _context, _page_number):
+      # Render the requested print page onto Gtk.PrintContext's Cairo context.
+      _render_page_to_cairo(_context.get_cairo_context(), _page_number)
 
     def _on_preview(_print_operation, _preview_context, _context, _parent_window):
       # Display an in-process Cairo preview laid out in 72-DPI points and scaled to 96 DPI.
@@ -6334,6 +6588,7 @@ class _document_window(Gtk.Window):
       _begin_print(_print_operation, _context)
 
       _preview_state = {"page": 0}
+      _preview_closed = [False]
       _preview_window = Gtk.Window(title="Print Preview - " + NAME)
       _preview_window.set_transient_for(_parent_window if _parent_window is not None else self)
       _preview_window.set_default_size(840, 820)
@@ -6378,18 +6633,20 @@ class _document_window(Gtk.Window):
         _drawing_area.queue_draw()
 
       def _on_draw_preview(_drawing_widget, _cairo_context):
-        # Paint the white sheet backdrop and render the scaled 72-DPI page onto the widget.
+        # Paint the centered white sheet backdrop and render the scaled 72-DPI page directly onto Cairo.
+        _alloc = _drawing_widget.get_allocation()
+        _scaled_width = _sheet_width_pt * _preview_scale
+        _offset_x = max(20.0, (float(_alloc.width) - _scaled_width) / 2.0)
         _cairo_context.set_source_rgb(0.5, 0.5, 0.5)
         _cairo_context.paint()
         _cairo_context.save()
-        _cairo_context.translate(20.0, 20.0)
+        _cairo_context.translate(_offset_x, 20.0)
         _cairo_context.scale(_preview_scale, _preview_scale)
         _cairo_context.set_source_rgb(1.0, 1.0, 1.0)
         _cairo_context.rectangle(0.0, 0.0, _sheet_width_pt, _sheet_height_pt)
         _cairo_context.fill()
         _cairo_context.set_source_rgb(0.0, 0.0, 0.0)
-        _context.set_cairo_context(_cairo_context, 72.0, 72.0)
-        _draw_page(_print_operation, _context, _preview_state["page"])
+        _render_page_to_cairo(_cairo_context, _preview_state["page"])
         _cairo_context.restore()
         _result = True
         return _result
@@ -6400,9 +6657,11 @@ class _document_window(Gtk.Window):
         _refresh_navigation()
 
       def _finish_preview(_closing_widget, _close_event=None):
-        # Notify GTK that the print preview session has ended and close the window.
-        _preview_context.end_preview()
-        _preview_window.destroy()
+        # Notify GTK once that the print preview session has ended and close the window.
+        if not _preview_closed[0]:
+          _preview_closed[0] = True
+          _preview_context.end_preview()
+          _preview_window.destroy()
         _result = False
         return _result
 
@@ -6733,17 +6992,29 @@ class _document_window(Gtk.Window):
         _para_parts.append(_para.extra_rtf)  # Append preserved unknown paragraph-level RTF tags.
       _para_parts.append({"left": "\\ql", "center": "\\qc", "right": "\\qr", "justify": "\\qj"}.get(_para.align, "\\ql"))
       if _para.list_style != "none":
-        _pn_tag = {
+        _numbering_tag = {
           "bullet": "\\pnlvlblt", "dec": "\\pnlvlbody\\pndec",
           "lcltr": "\\pnlvlbody\\pnlcltr", "ucltr": "\\pnlvlbody\\pnucltr",
           "lcrm": "\\pnlvlbody\\pnlcrm", "ucrm": "\\pnlvlbody\\pnucrm"
         }.get(_para.list_style, "\\pnlvlbody\\pndec")  # Select RTF list numbering tag for active list style.
         if _para.list_style == "bullet":
-          _pn_body = _pn_tag  # Omit \pnstart on bullets so all RTF readers keep them unnumbered.
+          _numbering_body = _numbering_tag  # Omit \pnstart on bullets so all RTF readers keep them unnumbered.
         else:
           _seq_num = self._model._get_list_number(_para_idx)  # Compute 1-based list item sequence number.
-          _pn_body = _pn_tag + "\\pnstart" + format(max(1, int(_seq_num)), "d")  # Emit list start number.
-        _para_parts.append("{\\*\\pn" + _pn_body + "}")  # Wrap paragraph numbering metadata in destination group.
+          _numbering_body = _numbering_tag + "\\pnstart" + format(max(1, int(_seq_num)), "d")  # Emit list start number.
+        _marker_style = getattr(_para, "list_marker_style", None)
+        if _marker_style is not None:
+          _numbering_font_idx = _register_font(_marker_style.font)
+          _numbering_color_idx = _register_color(_marker_style.rgba)
+          _numbering_half_pts = int(round(_marker_style.size * 2.0))
+          _numbering_body += "\\pnf" + format(_numbering_font_idx, "d") + "\\pnfs" + format(_numbering_half_pts, "d")
+          if _marker_style.bold:
+            _numbering_body += "\\pnb"
+          if _marker_style.italic:
+            _numbering_body += "\\pni"
+          if _numbering_color_idx > 0:
+            _numbering_body += "\\pncf" + format(_numbering_color_idx, "d")
+        _para_parts.append("{\\*\\pn" + _numbering_body + "}")  # Wrap paragraph numbering metadata in destination group.
         _para_parts.append("\\li" + format(int(_para.left_indent + 720), "d"))  # Emit list body left margin.
         _para_parts.append("\\fi" + format(int(_para.first_indent - 360), "d"))  # Emit list hanging indent.
       else:
@@ -6853,10 +7124,10 @@ class _document_window(Gtk.Window):
     _result = _font_map
     return _result
 
-  def _parse_rtf_pn_group(self, _group_body):
-    # Extract (list_style, list_start) from an RTF \pn or \*\pn group (None if \pnlvlcont).
+  def _parse_rtf_numbering_group(self, _group_body, _font_map=None, _color_map=None):
+    # Extract (list_style, list_start, list_marker_style) from an RTF \pn or \*\pn group.
     if re.search(r"\\pnlvlcont\b", _group_body):
-      _result = (None, 1)  # Mark unnumbered continuation paragraph.
+      _result = (None, 1, None)  # Mark unnumbered continuation paragraph.
     else:
       _lower_body = _group_body.lower()
       _style = "dec"  # Default to decimal numbering unless overridden below.
@@ -6880,7 +7151,36 @@ class _document_window(Gtk.Window):
         _style = "dec"
       _start_match = re.search(r"\\pnstart(\d+)", _lower_body)  # Read optional starting sequence number.
       _start = max(1, int(_start_match.group(1))) if _start_match else 1
-      _result = (_style, _start)
+
+      # Parse optional explicit marker character formatting (\pnfN, \pnfsN, \pnb, \pni, \pncfN).
+      _numbering_font_m = re.search(r"\\pnf(\d+)", _group_body)
+      _numbering_size_m = re.search(r"\\pnfs(\d+)", _group_body)
+      _numbering_bold_m = re.search(r"\\pnb(?![0a-zA-Z\d])", _group_body)
+      _numbering_italic_m = re.search(r"\\pni(?![0a-zA-Z\d])", _group_body)
+      _numbering_color_m = re.search(r"\\pncf(\d+)", _group_body)
+      if _numbering_font_m or _numbering_size_m or _numbering_bold_m or _numbering_italic_m or _numbering_color_m:
+        _f_name = (
+          _font_map.get(int(_numbering_font_m.group(1)), self._model.default_font)
+          if (_numbering_font_m and _font_map is not None)
+          else self._model.default_font
+        )
+        _f_size = (
+          max(1.0, int(_numbering_size_m.group(1)) / 2.0)
+          if _numbering_size_m
+          else self._model.default_size
+        )
+        _rgba = (
+          _color_map.get(int(_numbering_color_m.group(1)), None)
+          if (_numbering_color_m and _color_map is not None)
+          else None
+        )
+        _marker_style = _text_run(
+          u"", _f_name, _f_size, bool(_numbering_bold_m), bool(_numbering_italic_m), False, _rgba
+        )
+      else:
+        _marker_style = None
+
+      _result = (_style, _start, _marker_style)
     return _result
 
   def _parse_rtf_stylesheet(self, _group_body, _font_map, _color_map):
@@ -6933,7 +7233,10 @@ class _document_window(Gtk.Window):
                 _code = int(_param)
                 if _code < 0:
                   _code += 65536
-                _chars.append(_unichr(_code))
+                if 0 <= _code <= sys.maxunicode and not (0xD800 <= _code <= 0xDFFF):
+                  _chars.append(_unichr(_code))  # Decode valid Unicode scalar value.
+                else:
+                  _chars.append(u"\ufffd")  # Replace out-of-range or surrogate code points safely.
                 _skip = 1
             else:
               _idx += 1
@@ -7094,7 +7397,7 @@ class _document_window(Gtk.Window):
     }
     return _result
 
-  def _infer_list_from_pntext(self, _group_body):
+  def _infer_list_from_number_text(self, _group_body):
     # Infer (list_style, list_start) from a fallback {\pntext ...} group (None if empty).
     _clean = re.sub(r"\\[a-zA-Z]+-?\d* ?", "", _group_body).replace("{", "").replace("}", "").strip()
     _clean = _clean.rstrip(".)").strip()
