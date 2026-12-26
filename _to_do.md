@@ -164,22 +164,43 @@ Shall we start with the next steps on the to do list (or let me know if you spot
 - **Toolbar:**
   - [X] Update font from cursor position.  Don't display font name if is is unknown.
 
+21 Dec 26
+
+- **Fonts:**
+  - [X] Update font from cursor position.  Don't display font name if is is unknown.
+
+
+
 - **Styles:**
   - [X] Added predefined styles (Normal, Heading 1, Heading 2, Heading 3, Title, SubTitle, Quote, Code , and List) - defining the including font, font size, line spacing, indentation, numbering, attributes (bold italic underline), and tab stops for each.
   - [X] Additional styles can be defined in a document and any styles are stored with each document when it is saved
 
+22 Dec 26
 
 - **Styles:**
-  - [X] Allow user to create, modify and delete styles .
+  - [X] Predefined and document-loaded paragraph styles merged into self._model.styles with \snextN and next_style transitions on Enter.
+  - [X] Format -> Style... tabbed dialog (Font, Paragraph, List & Tabs) supporting modifying existing styles, creating new styles via "New Style...", deleting custom styles, strikethrough, and RTF  \stylesheet round-tripping. List indentation steps in 0.50" (720 twips) increments down to -0.50" (-720 twips); plain paragraphs step in 0.25" (360 twips).
+
+26 Dec 26
+
+- **Styles, Inheritance & Pagination Options:**
+  - [X] Added `\sbasedonN` parent-style parsing/serialization and cascading `based_on` property inheritance in `_commit_style_dialog` so modifying a parent style updates un-overridden child styles and paragraphs while keeping inline character overrides intact.
+  - [X] Added **Pin style** checkbox (`\snextN` = self vs. `Normal`) to the Style dialog's **Paragraph** tab, reverting to `Normal` on a second `Enter` when pressing `Enter` on an empty pinned paragraph.
+  - [X] Added **Keep with next** (`\keepn`) and **Page break before** (`\pagebb`) checkboxes to both **Format -> Paragraph...** and the Style dialog's **Paragraph** tab, with full `{\stylesheet ...}` round-trip serialization.
+  - [X] Preserved named paragraph styles (`style_name`) across direct inline emphasis (`bold`, `italic`, `underline`, `strike`, `script`, `hidden`, `rgba`), indentation, spacing, and tab-stop overrides while resetting `style_name` on font, size, alignment, or list-mode changes.
+  - [X] Applied active style font/size tags to empty styled paragraphs in `_sync_view_from_model` and `_serialize_rtf` so empty lines match caret height and RTF output.
+
+- **Colour Chooser, Undo/Redo & RTF Bug Fixes:**
+  - [X] Unified toolbar and Style dialog colour selection via `_choose_text_color` with an **Automatic (default black)** checkbox (`rgba = None`).
+  - [X] Snapshotted `self.styles`, `default_font`, and `default_size` inside `_push_undo`, `_undo`, and `_redo`, refreshing `_style_combo` on undo/redo.
+  - [X] Fixed duplicate `\viewkind1` header emission when re-saving loaded RTF documents.
 
 
 ## To Do
 
-- **Styles:**
-  - [ ] Allow user to modify and create styles.
 
-- **Bullets and Numbering:**
-  - [ ] Increase negative margin from -0.25 to -0.75 ?  Investigate Wordpad behaviour with numbered paragraphs.
+- **Font Dialog:**
+  - [ ] Aligh font dialog with Font tab in style dialog.
 
 - **Ruler:**
   - [ ] Add indent markers.
