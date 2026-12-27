@@ -117,9 +117,11 @@
 #                    - Renamed _pn to _numbering  - MT
 #                    - Force user to select an action on exit if a document
 #                      has been modified - MT
+#  26 Dec 26         - Updated font dialog to match style font dialog - MT
+#                    - Fixed indentation in print preview - MT
 #
 #
-#  To Do:            -
+#  To Do:            - Fix Tabs in list items ?
 #
 
 import os, sys, signal
@@ -128,8 +130,8 @@ import re
 import gi
 
 NAME = "py-pad"
-VERSION = "0.10.0065"
-DATE = "26 Dec 26"
+VERSION = "0.10.0067"
+DATE = "27 Dec 26"
 AUTHOR = "MT"
 
 DEFAULT_WIDTH = 900  # Initial windows size
@@ -1952,8 +1954,8 @@ class _document_window(Gtk.Window):
     return _result
 
   def _build_style_font_tab(self, _notebook):
-    #  Build the Font page of the Style dialog using the shared _choose_text_color dialog.
-    _grid = Gtk.Grid()  # Arrange font, size, attributes, and colour controls in a clean two-column grid.
+    # Build the Font page for Style and Font dialogs using the shared _choose_text_color dialog.
+    _grid = Gtk.Grid()
     _grid.set_row_spacing(8)
     _grid.set_column_spacing(12)
     _grid.set_margin_top(8)
@@ -1961,42 +1963,42 @@ class _document_window(Gtk.Window):
     _grid.set_margin_start(12)
     _grid.set_margin_end(12)
 
-    _font_combo = Gtk.ComboBoxText()  # Populate font family dropdown matching the formatting toolbar list.
-    _font_model = self._font_combo.get_model()  # Reuse the filtered font list already built for the toolbar.
+    _font_combo = Gtk.ComboBoxText()
+    _font_model = self._font_combo.get_model()
     for _row in _font_model:
-      _font_combo.append_text(_row[0])  # Copy each visible font family name into the dialog dropdown.
+      _font_combo.append_text(_row[0])
     _font_combo.set_hexpand(True)
 
-    _size_spin = Gtk.SpinButton.new_with_range(6.0, 144.0, 1.0)  # Point size spinbutton (6 pt to 144 pt).
-    _size_spin.set_digits(1)  # Allow half-point precision matching RTF \fsN half-point sizes.
+    _size_spin = Gtk.SpinButton.new_with_range(6.0, 144.0, 1.0)
+    _size_spin.set_digits(1)
 
-    _attr_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)  # Container for inline style toggles.
-    _bold_check = Gtk.CheckButton.new_with_label("Bold")  # Toggle bold font weight.
-    _italic_check = Gtk.CheckButton.new_with_label("Italic")  # Toggle italic slant.
-    _underline_check = Gtk.CheckButton.new_with_label("Underline")  # Toggle single underline.
-    _strike_check = Gtk.CheckButton.new_with_label("Strikethrough")  # Toggle horizontal strikethrough line.
+    _attr_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+    _bold_check = Gtk.CheckButton.new_with_label("Bold")
+    _italic_check = Gtk.CheckButton.new_with_label("Italic")
+    _underline_check = Gtk.CheckButton.new_with_label("Underline")
+    _strike_check = Gtk.CheckButton.new_with_label("Strikethrough")
     _attr_box.pack_start(_bold_check, False, False, 0)
     _attr_box.pack_start(_italic_check, False, False, 0)
     _attr_box.pack_start(_underline_check, False, False, 0)
     _attr_box.pack_start(_strike_check, False, False, 0)
 
-    _color_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)  # Swatch button + Automatic/Custom status.
-    _color_btn = Gtk.Button()  # Always-clickable swatch button opening the shared _choose_text_color dialog.
+    _color_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+    _color_btn = Gtk.Button()
     _color_btn.set_size_request(44, 26)
-    _swatch_area = Gtk.DrawingArea()  # Paint active colour swatch inside the button.
+    _swatch_area = Gtk.DrawingArea()
     _swatch_area.set_size_request(30, 14)
     _color_btn.add(_swatch_area)
-    _color_btn._style_rgba = None  # Store None for Automatic (default black) or 4-float RGBA tuple.
-    _color_status = Gtk.Label(label="Automatic (default black)", xalign=0.0)  # Show active colour mode clearly.
+    _color_btn._style_rgba = None
+    _color_status = Gtk.Label(label="Automatic (default black)", xalign=0.0)
 
     def _draw_swatch(_area, _cr):
       # Paint the active colour swatch inside _color_btn (defaulting to black when Automatic).
       _alloc = _area.get_allocation()
       _rgba = _color_btn._style_rgba
       if _rgba is not None:
-        _cr.set_source_rgba(_rgba[0], _rgba[1], _rgba[2], _rgba[3])  # Paint custom RGB colour swatch.
+        _cr.set_source_rgba(_rgba[0], _rgba[1], _rgba[2], _rgba[3])
       else:
-        _cr.set_source_rgba(0.0, 0.0, 0.0, 1.0)  # Paint default black swatch when Automatic is active.
+        _cr.set_source_rgba(0.0, 0.0, 0.0, 1.0)
       _cr.rectangle(0.0, 0.0, float(_alloc.width), float(_alloc.height))
       _cr.fill()
       _cr.set_source_rgb(0.35, 0.35, 0.35)
@@ -2009,18 +2011,21 @@ class _document_window(Gtk.Window):
     def _set_style_rgba(_new_rgba):
       # Store _new_rgba (or None for Automatic) on _color_btn and update status label and swatch.
       _color_btn._style_rgba = _new_rgba
-      _color_status.set_text("Automatic (default black)" if _new_rgba is None else "Custom colour")
+      if _new_rgba is None:
+        _color_status.set_text("Automatic")
+      else:
+         _color_status.set_text("")
       _swatch_area.queue_draw()
       _done = None
       return _done
 
     def _on_color_clicked(_btn):
-      # Open the shared Colour chooser dialog parented to the Style dialog.
+      # Open the shared Colour chooser dialog parented to the active dialog.
       _top_win = _btn.get_toplevel()
       _parent_win = _top_win if isinstance(_top_win, Gtk.Window) else self
       _confirmed, _picked_rgba = self._choose_text_color(_parent_win, _color_btn._style_rgba)
       if _confirmed:
-        _set_style_rgba(_picked_rgba)  # Apply chosen custom colour or Automatic (None).
+        _set_style_rgba(_picked_rgba)
       _done = None
       return _done
 
@@ -2039,8 +2044,10 @@ class _document_window(Gtk.Window):
     _grid.attach(Gtk.Label(label="Colour:", xalign=0.0), 0, 3, 1, 1)
     _grid.attach(_color_row, 1, 3, 1, 1)
 
-    _notebook.append_page(_grid, Gtk.Label(label="Font"))  # Attach Font tab as the first notebook page.
+    if _notebook is not None:
+      _notebook.append_page(_grid, Gtk.Label(label="Font"))
     _result = {
+      "container": _grid,
       "font_combo": _font_combo,
       "size_spin": _size_spin,
       "bold_check": _bold_check,
@@ -2048,7 +2055,7 @@ class _document_window(Gtk.Window):
       "underline_check": _underline_check,
       "strike_check": _strike_check,
       "color_btn": _color_btn
-    }  # Return widget handles keyed by role for loading and saving style properties.
+    }
     return _result
 
   def _build_style_list_tabs_tab(self, _notebook):
@@ -2257,7 +2264,7 @@ class _document_window(Gtk.Window):
     for _pos_twips, _tab_align in _custom_stops:
       _ruler_units = int(round(float(_pos_twips) * _units_per_twip))
       _rel_units = _ruler_units - _line_origin
-      if _rel_units > (_min_rel_pos if _is_list else 0):
+      if _rel_units > _min_rel_pos:
         _stops.append((_align_map.get(_tab_align, Pango.TabAlign.LEFT), _rel_units))
         _last_pos = max(_last_pos, _rel_units)
 
@@ -2267,7 +2274,7 @@ class _document_window(Gtk.Window):
     _pad_count = 0
     while _pad_count < 16:
       _rel_grid = _next_abs_grid - _line_origin
-      if _rel_grid > (_min_rel_pos if _is_list else 0):
+      if _rel_grid > _min_rel_pos:
         _stops.append((Pango.TabAlign.LEFT, _rel_grid))
         _pad_count += 1
       _next_abs_grid += _default_tab
@@ -5826,83 +5833,78 @@ class _document_window(Gtk.Window):
       _entry.select_region(0, -1)
 
   def _on_font_dialog(self, _widget):
-    # Open Gtk.FontChooserDialog with Strikethrough, Underline, Hidden, Subscript, and Superscript checkboxes.
-    _dialog = Gtk.FontChooserDialog(title="Choose Font", parent=self)
-    _dialog.set_default_size(520, -1)  # Match dialog width across Font, Paragraph, and List dialogs.
-    _current_style = self._active_style()  # Fetch active character style at the cursor or selection start.
-    _bold_part = "Bold " if _current_style.bold else ""
-    _italic_part = "Italic " if _current_style.italic else ""
-    _desc_str = _current_style.font + " " + _bold_part + _italic_part + format(_current_style.size, "g")
-    _dialog.set_font_desc(Pango.FontDescription.from_string(_desc_str))
+    # Open the custom Font dialog matching the Style dialog's Font tab.
+    _current_style = self._active_style()
+    _dialog = Gtk.Dialog(title="Font", parent=self, flags=Gtk.DialogFlags.MODAL)
+    _dialog.set_default_size(520, -1)
+    _dialog.add_buttons(Gtk.STOCK_CANCEL, Gtk.ResponseType.CANCEL, Gtk.STOCK_OK, Gtk.ResponseType.OK)
+    _dialog.set_default_response(Gtk.ResponseType.OK)
 
-    _effects_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)  # Create row for extra effect checkboxes.
-    _effects_box.set_margin_start(12)
-    _effects_box.set_margin_end(12)
-    _effects_box.set_margin_top(6)
-    _effects_box.set_margin_bottom(6)
+    _cancel_button = _dialog.get_widget_for_response(Gtk.ResponseType.CANCEL)
+    _ok_button = _dialog.get_widget_for_response(Gtk.ResponseType.OK)
+    _action_area = _dialog.get_action_area()
+    _action_area.remove(_cancel_button)
+    _action_area.remove(_ok_button)
+    _action_area.set_no_show_all(True)
+    _action_area.hide()
 
-    _strike_check = Gtk.CheckButton.new_with_label("Strikethrough")  # Add strikethrough checkbox.
-    _strike_check.set_active(bool(getattr(_current_style, "strike", False)))
-    _underline_check = Gtk.CheckButton.new_with_label("Underline")  # Add underline checkbox.
-    _underline_check.set_active(bool(_current_style.underline))
-    _sub_check = Gtk.CheckButton.new_with_label("Subscript")  # Add subscript checkbox.
-    _super_check = Gtk.CheckButton.new_with_label("Superscript")  # Add superscript checkbox.
-    _hidden_check = Gtk.CheckButton.new_with_label("Hidden")  # Add hidden text checkbox.
-    _hidden_check.set_active(bool(getattr(_current_style, "hidden", False)))
+    _button_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+    _button_row.set_halign(Gtk.Align.END)
+    _cancel_button.set_size_request(92, -1)
+    _ok_button.set_size_request(92, -1)
+    _button_row.pack_start(_cancel_button, False, False, 0)
+    _button_row.pack_start(_ok_button, False, False, 0)
 
-    _active_script = getattr(_current_style, "script", "normal")  # Read active baseline script mode.
-    _sub_check.set_active(_active_script == "sub")
-    _super_check.set_active(_active_script == "super")
+    _content = _dialog.get_content_area()
+    _content.set_spacing(12)
+    _content.set_margin_top(10)
+    _content.set_margin_bottom(12)
+    _content.set_margin_start(14)
+    _content.set_margin_end(14)
 
-    def _on_sub_toggled(_btn):
-      # Uncheck Superscript whenever Subscript is activated.
-      if _btn.get_active() and _super_check.get_active():
-        _super_check.set_active(False)  # Enforce mutual exclusion between sub and super.
-      return
+    _font_widgets = self._build_style_font_tab(None)
+    _content.pack_start(_font_widgets["container"], False, False, 0)
 
-    def _on_super_toggled(_btn):
-      # Uncheck Subscript whenever Superscript is activated.
-      if _btn.get_active() and _sub_check.get_active():
-        _sub_check.set_active(False)  # Enforce mutual exclusion between super and sub.
-      return
+    # Populate font family, size, style checkboxes, and colour swatch.
+    _target_font = _current_style.font.lower()
+    _font_combo = _font_widgets["font_combo"]
+    _font_model = _font_combo.get_model()
+    _font_idx = 0
+    _font_found = False
+    while _font_idx < len(_font_model) and not _font_found:
+      if _font_model[_font_idx][0].lower() == _target_font:
+        _font_combo.set_active(_font_idx)
+        _font_found = True
+      _font_idx += 1
+    if not _font_found and len(_font_model) > 0:
+      _font_combo.set_active(0)
 
-    _sub_check.connect("toggled", _on_sub_toggled)
-    _super_check.connect("toggled", _on_super_toggled)
+    _font_widgets["size_spin"].set_value(float(_current_style.size))
+    _font_widgets["size_spin"].set_activates_default(True)
+    _font_widgets["bold_check"].set_active(bool(_current_style.bold))
+    _font_widgets["italic_check"].set_active(bool(_current_style.italic))
+    _font_widgets["underline_check"].set_active(bool(_current_style.underline))
+    _font_widgets["strike_check"].set_active(bool(getattr(_current_style, "strike", False)))
+    _font_widgets["color_btn"].set_style_rgba(_current_style.rgba)
 
-    _effects_box.pack_start(_strike_check, False, False, 0)  # Pack effect checkboxes left-to-right.
-    _effects_box.pack_start(_underline_check, False, False, 0)
-    _effects_box.pack_start(_hidden_check, False, False, 0)
-    _effects_box.pack_start(_sub_check, False, False, 0)
-    _effects_box.pack_start(_super_check, False, False, 0)
+    _content.pack_start(_button_row, False, False, 0)
+    _dialog.show_all()
+    _ok_button.grab_default()
 
-    _content_area = _dialog.get_content_area()  # Append effects row to the bottom of the dialog.
-    _content_area.pack_end(_effects_box, False, False, 0)
-    _effects_box.show_all()
+    if _dialog.run() == Gtk.ResponseType.OK:
+      _family = _font_combo.get_active_text() or _current_style.font
+      _size = round(float(_font_widgets["size_spin"].get_value()), 1)
+      _bold = bool(_font_widgets["bold_check"].get_active())
+      _italic = bool(_font_widgets["italic_check"].get_active())
+      _underline = bool(_font_widgets["underline_check"].get_active())
+      _strike = bool(_font_widgets["strike_check"].get_active())
+      _rgba = _font_widgets["color_btn"]._style_rgba
 
-    _response = _dialog.run()  # Display dialog modally and wait for user response.
-    if _response == Gtk.ResponseType.OK:
-      _font_desc = _dialog.get_font_desc()  # Read chosen Pango font description from dialog.
-      if _font_desc is not None:
-        _family = _font_desc.get_family() or _current_style.font  # Extract font family name.
-        _size_raw = _font_desc.get_size()
-        _size = (_size_raw / float(Pango.SCALE)) if _size_raw > 0 else _current_style.size  # Convert Pango units to points.
-        _bold = (_font_desc.get_weight() >= Pango.Weight.BOLD)  # Check if bold weight was selected.
-        _italic = (_font_desc.get_style() != Pango.Style.NORMAL)  # Check if italic/oblique slant was selected.
-        _strike = _strike_check.get_active()  # Read strikethrough checkbox state.
-        _underline = _underline_check.get_active()  # Read underline checkbox state.
-        _hidden = _hidden_check.get_active()  # Read hidden text checkbox state.
-        if _sub_check.get_active():
-          _script = "sub"  # Select subscript baseline mode.
-        elif _super_check.get_active():
-          _script = "super"  # Select superscript baseline mode.
-        else:
-          _script = "normal"  # Default to normal baseline mode.
-
-        self._apply_selected_char_attrs(
-          font=_family, size=_size, bold=_bold, italic=_italic,
-          underline=_underline, strike=_strike, hidden=_hidden, script=_script
-        )  # Apply all chosen font and effect attributes to selected markers, text, or pending style.
-    _dialog.destroy()  # Clean up dialog resources.
+      self._apply_selected_char_attrs(
+        font=_family, size=_size, bold=_bold, italic=_italic,
+        underline=_underline, strike=_strike, rgba=_rgba
+      )
+    _dialog.destroy()
     _result = None
     return _result
 
@@ -6389,8 +6391,10 @@ class _document_window(Gtk.Window):
       _user_first_points = float(_paragraph_item.first_indent) / 20.0
       _user_right_points = max(0.0, float(getattr(_paragraph_item, "right_indent", 0)) / 20.0)
       _list_left_points = _default_tab_pt if _is_list else 0.0
-      _base_left_points = max(0.0, _left_margin_points + _list_left_points + _user_left_points)
-      _usable_width = max(1.0, _content_width - _list_left_points - _user_left_points - _user_right_points)
+      _target_offset = _list_left_points + _user_left_points
+      _base_left_points = max(0.0, _left_margin_points + _target_offset)
+      _usable_width = max(1.0, _content_width - _target_offset - _user_right_points)
+      _line1_indent_pt = _user_first_points
 
       _marker_entry = None
       if _is_list:
@@ -6404,8 +6408,8 @@ class _document_window(Gtk.Window):
           _base_marker_run = self._model._style_at(_paragraph_index, 0)
         _marker_run = _base_marker_run._clone(_base_marker_run.text)
         _marker_run.underline = False
-        _marker_run.strike = False  # Keep printed list markers free of strikethrough formatting.
-        _marker_run.hidden = False  # Keep printed list markers visible even when first run is hidden.
+        _marker_run.strike = False
+        _marker_run.hidden = False
         _marker_run.script = "normal"
         _marker_layout.set_markup(_build_run_markup(_marker_run, _marker_label, False))
         _marker_left_points = max(
@@ -6414,13 +6418,10 @@ class _document_window(Gtk.Window):
         _, _marker_logical = _marker_layout.get_extents()
         _marker_width_pt = float(_marker_logical.width) / float(Pango.SCALE)
         _marker_right_offset = (_marker_left_points - _left_margin_points) + _marker_width_pt
-        _target_offset = _list_left_points + _user_left_points
-        while _marker_right_offset >= _target_offset:
-          _target_offset += _default_tab_pt
-        _base_left_points = max(0.0, _left_margin_points + _target_offset)
-        _usable_width = max(1.0, _content_width - _target_offset - _user_right_points)
+        if _marker_right_offset >= (_target_offset + _line1_indent_pt):
+          _snapped_line1_offset = (int(_marker_right_offset // _default_tab_pt) + 1) * _default_tab_pt
+          _line1_indent_pt = _snapped_line1_offset - _target_offset
         _marker_entry = (_marker_layout, _marker_left_points)
-
 
       _layout = _context.create_pango_layout()
       _layout.set_wrap(Pango.WrapMode.WORD_CHAR)
@@ -6439,33 +6440,35 @@ class _document_window(Gtk.Window):
       }
       _layout.set_alignment(_alignment_map.get(_paragraph_item.align, Pango.Alignment.LEFT))
       _layout.set_justify(_paragraph_item.align == "justify")
+      if _line1_indent_pt != 0.0:
+        _layout.set_indent(int(round(_line1_indent_pt * Pango.SCALE)))
       _tab_align_map = {
         "left": Pango.TabAlign.LEFT,
         "center": getattr(Pango.TabAlign, "CENTER", Pango.TabAlign.LEFT),
         "right": getattr(Pango.TabAlign, "RIGHT", Pango.TabAlign.LEFT),
         "decimal": getattr(Pango.TabAlign, "DECIMAL", Pango.TabAlign.LEFT)
       }
+      _line_origin_pt = ((_target_offset - _list_left_points) + _line1_indent_pt) if _is_list else (_user_left_points + _line1_indent_pt)
       _print_stops = []
       _last_tab_pt = 0.0
-      _tab_offset_pt = (_target_offset - _list_left_points) if _is_list else _user_left_points
       for _stop_twips, _stop_align in getattr(_paragraph_item, "tab_stops", []):
-        _stop_pt = max(0.0, (float(_stop_twips) / 20.0) - _tab_offset_pt)
-        if not _is_list or _stop_pt > 0.0:
-          _print_stops.append((_tab_align_map.get(_stop_align, Pango.TabAlign.LEFT), _stop_pt))
-          _last_tab_pt = max(_last_tab_pt, _stop_pt)
-      _next_grid_pt = (int(_last_tab_pt // _default_tab_pt) + 1) * _default_tab_pt
+        _rel_pt = (float(_stop_twips) / 20.0) - _line_origin_pt
+        if _rel_pt > 0.0:
+          _print_stops.append((_tab_align_map.get(_stop_align, Pango.TabAlign.LEFT), _rel_pt))
+          _last_tab_pt = max(_last_tab_pt, _rel_pt)
+      _abs_cursor_pt = _line_origin_pt + _last_tab_pt
+      _next_grid_pt = (int(_abs_cursor_pt // _default_tab_pt) + 1) * _default_tab_pt
       _pad_idx = 0
       while _pad_idx < 16:
-        _print_stops.append((Pango.TabAlign.LEFT, _next_grid_pt))
+        _rel_grid_pt = _next_grid_pt - _line_origin_pt
+        if _rel_grid_pt > 0.0:
+          _print_stops.append((Pango.TabAlign.LEFT, _rel_grid_pt))
+          _pad_idx += 1
         _next_grid_pt += _default_tab_pt
-        _pad_idx += 1
       _tab_array = Pango.TabArray.new(len(_print_stops), False)
       for _tab_index, (_pango_align, _stop_pt) in enumerate(_print_stops):
         _tab_array.set_tab(_tab_index, _pango_align, int(round(_stop_pt * Pango.SCALE)))
       _layout.set_tabs(_tab_array)
-
-      if not _is_list and _user_first_points != 0.0:
-        _layout.set_indent(int(round(_user_first_points * Pango.SCALE)))
 
       _markup_chunks = []
       if _paragraph_item.runs:
@@ -6695,6 +6698,7 @@ class _document_window(Gtk.Window):
       _new_height_twips = int(round(_chosen_dimensions[0][1] * 20.0))
       if _new_width_twips != self._model.paper_width or _new_height_twips != self._model.paper_height:
         _sel_start, _sel_end = self._get_model_selection()
+        self._model._push_undo(_sel_start)
         self._model.paper_width = _new_width_twips
         self._model.paper_height = _new_height_twips
         self._model.modified = True
@@ -6709,6 +6713,8 @@ class _document_window(Gtk.Window):
       _error_dialog.format_secondary_text(_error_message)
       _error_dialog.run()
       _error_dialog.destroy()
+    _result = None
+    return _result
 
   def _update_title(self):
     # Show the base filename (or Untitled) and an asterisk when unsaved changes exist.
