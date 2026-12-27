@@ -212,22 +212,17 @@ Shall we start with the next steps on the to do list (or let me know if you spot
 * **Cut/Paste**
   * [X] Added `Shift+Delete` clipboard cut shortcut support alongside `Ctrl+X`.
 
-* **Print & Print Preview**:
+* **Bug Fix:**
   * [X] Fixed `right_indent` wrapping, list marker bold/italic inheritance, empty-line height (`\u200b`), `\pagebb` / `\keepn` pagination, direct Cairo preview drawing, and horizontal page centering.
 
----
+* **Font Dialog**
+  * [X] Aligned Font dialog (`Format -> Font...`) with the Style dialog's Font tab (`_build_style_font_tab`), sharing the custom layout, font/size controls, formatting checkboxes, and Automatic/Custom colour swatch.
 
-## Remaining To Do
+* **Bug Fix:**
+  * [X] Fixed discrepancy between print preview and text view by measuring layouts via `Gtk.TextView`'s 96-DPI Pango context scaled to 72 DPI, applying list first-line indent/marker collision snapping, and enabling `HINT_METRICS_ON`.
 
-### High Priority — Core Editing & Layout
-* **Sync Print/Preview Tab Offsets for First-Line Indents**: Align `_on_print` (`_create_paragraph_entries`) with `_build_tabs` when a paragraph combines `first_indent != 0` with custom or grid tab stops.
-* **Explicit Manual Page Breaks (`\page`)**: Support inserting and rendering hard page breaks (`Ctrl+Enter` / `Insert -> Page Break`) in the editor view, RTF round-trip, and 72-DPI Print/Preview.
 
 ## To Do
-
-
-* **Font Dialog:**
-  * [ ] Aligh font dialog with Font tab in style dialog.
 
 * **Ruler:**
   * **Interactive Indent Markers on Horizontal Ruler**: Add draggable first-line, hanging, and left/right indent triangles to `_ruler_bar`.
@@ -235,6 +230,7 @@ Shall we start with the next steps on the to do list (or let me know if you spot
 * **Print Preview & Print Pagination (`_on_print`):**
   * [ ] Render preview pages directly onto `_on_draw_preview`'s `cairo.Context` (avoiding `_context.set_cairo_context(...)` on `Gtk.PrintContext`) and center the sheet horizontally in the preview window.
   * [ ] Honour `page_break_before` (`\pagebb`), `keep_next` (`\keepn`), `right_indent` (`\riN`), and zero-width space empty-line height during 72-DPI print pagination.
+  * [ ] **Explicit Manual Page Breaks (`\page`)**: Support inserting and rendering hard page breaks (`Ctrl+Enter` / `Insert -> Page Break`) in the editor view, RTF round-trip, and 72-DPI Print/Preview.
 
 * **Headers, footers, and explicit `\page` breaks:**
   * [ ] Parse, serialize, and paginate RTF headers, footers, and hard page breaks across editor view and print/preview output.

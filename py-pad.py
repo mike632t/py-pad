@@ -119,6 +119,7 @@
 #                      has been modified - MT
 #  26 Dec 26         - Updated font dialog to match style font dialog - MT
 #                    - Fixed indentation in print preview - MT
+#                    - Fixed the print preview layout - MT
 #
 #
 #  To Do:            - Fix Tabs in list items ?
@@ -6379,35 +6380,50 @@ class _document_window(Gtk.Window):
       return _result
 
     def _create_paragraph_entries(_context, _paragraph_index, _content_width):
-      # Create Pango layout entries (body and optional list marker) in 72-DPI points.
+      # Measure Pango layouts using Gtk.TextView's 96-DPI context so line wraps match 100%.
       _paragraph_item = self._model.paragraphs[_paragraph_index]
       _marker_raw = self._model._format_list_marker(_paragraph_index)
-      _marker_label = _marker_raw.rstrip(u"\t")
+      _marker_label = _marker_raw.rstrip(u"\t")  # Strip trailing tab; marker is positioned explicitly.
       _is_list = _paragraph_item.list_style != "none" and len(_marker_label) > 0
-      _default_tab_pt = 36.0
-      _half_tab_pt = 18.0
-      _left_margin_points = float(self._model.margin_left) / 20.0
+      _pixels_per_twip = 96.0 / 1440.0  # Screen resolution conversion (96 DPI / 1440 twips per inch).
+      _pt_per_px = 72.0 / 96.0  # Scale factor from 96-DPI screen pixels to 72-DPI print points.
+      _default_tab_pt = 36.0  # Standard 0.5-inch tab interval in 72-DPI points.
+      _half_tab_pt = 18.0  # Standard 0.25-inch list marker inset in 72-DPI points.
+      _default_tab_px = 48  # Standard 0.5-inch tab interval in 96-DPI pixels.
+
+      # Compute exact 96-DPI pixel wrap width matching Gtk.TextView's margins and indents.
+      _sheet_width_px = max(200, int(round(self._model.paper_width * _pixels_per_twip)))
+      _left_margin_px = max(0, int(round(self._model.margin_left * _pixels_per_twip)))
+      _right_margin_px = max(0, int(round(self._model.margin_right * _pixels_per_twip)))
+      _list_left_twips = 720 if _is_list else 0  # Lists reserve 0.5 inches (720 twips) for the marker column.
+      _base_left_px = int(round((_list_left_twips + _paragraph_item.left_indent) * _pixels_per_twip))
+      _right_indent_px = int(round(max(0, getattr(_paragraph_item, "right_indent", 0)) * _pixels_per_twip))
+      _usable_width_px = max(
+        1, _sheet_width_px - (_left_margin_px + _base_left_px) - (_right_margin_px + _right_indent_px)
+      )
+
+      # Convert page margin and paragraph indents into 72-DPI page coordinates and 96-DPI line-1 indent.
+      _left_margin_points = float(_left_margin_px) * _pt_per_px
       _user_left_points = float(_paragraph_item.left_indent) / 20.0
       _user_first_points = float(_paragraph_item.first_indent) / 20.0
-      _user_right_points = max(0.0, float(getattr(_paragraph_item, "right_indent", 0)) / 20.0)
-      _list_left_points = _default_tab_pt if _is_list else 0.0
-      _target_offset = _list_left_points + _user_left_points
+      _target_offset = float(_base_left_px) * _pt_per_px
       _base_left_points = max(0.0, _left_margin_points + _target_offset)
-      _usable_width = max(1.0, _content_width - _target_offset - _user_right_points)
-      _line1_indent_pt = _user_first_points
+      _line1_indent_px = int(round(_paragraph_item.first_indent * _pixels_per_twip))
+      _line1_indent_pt = float(_line1_indent_px) * _pt_per_px
 
+      # Create separate marker layout and snap line 1 to the next 0.5-inch grid stop on collision.
       _marker_entry = None
       if _is_list:
-        _marker_layout = _context.create_pango_layout()
+        _marker_layout = self._textview.create_pango_layout("")
         _explicit_marker = getattr(_paragraph_item, "list_marker_style", None)
         if _explicit_marker is not None:
-          _base_marker_run = _explicit_marker
+          _base_marker_run = _explicit_marker  # Prefer explicit marker formatting stored on the paragraph.
         elif _paragraph_item.runs:
-          _base_marker_run = _paragraph_item.runs[0]
+          _base_marker_run = _paragraph_item.runs[0]  # Fall back to the first run's font and size.
         else:
           _base_marker_run = self._model._style_at(_paragraph_index, 0)
         _marker_run = _base_marker_run._clone(_base_marker_run.text)
-        _marker_run.underline = False
+        _marker_run.underline = False  # Never underline, strike through, hide, or super/sub list markers.
         _marker_run.strike = False
         _marker_run.hidden = False
         _marker_run.script = "normal"
@@ -6416,21 +6432,25 @@ class _document_window(Gtk.Window):
           0.0, _left_margin_points + _half_tab_pt + _user_left_points + _user_first_points
         )
         _, _marker_logical = _marker_layout.get_extents()
-        _marker_width_pt = float(_marker_logical.width) / float(Pango.SCALE)
+        _marker_width_pt = (float(_marker_logical.width) / float(Pango.SCALE)) * _pt_per_px
         _marker_right_offset = (_marker_left_points - _left_margin_points) + _marker_width_pt
         if _marker_right_offset >= (_target_offset + _line1_indent_pt):
+          # Advance line 1 to the next 0.5-inch ruler grid stop just like Gtk.TextView's tab stop.
           _snapped_line1_offset = (int(_marker_right_offset // _default_tab_pt) + 1) * _default_tab_pt
           _line1_indent_pt = _snapped_line1_offset - _target_offset
+          _line1_indent_px = int(round(_line1_indent_pt / _pt_per_px))
         _marker_entry = (_marker_layout, _marker_left_points)
 
-      _layout = _context.create_pango_layout()
+      # Configure paragraph layout at 96 DPI with matching wrap width, line spacing, indent, and tabs.
+      _layout = self._textview.create_pango_layout("")
       _layout.set_wrap(Pango.WrapMode.WORD_CHAR)
-      _layout.set_width(int(round(_usable_width * Pango.SCALE)))
+      _layout.set_width(_usable_width_px * Pango.SCALE)
 
+      # Apply extra inter-line spacing matching Gtk.TextView's pixels-inside-wrap calculation.
       _base_pt = max([_run.size for _run in _paragraph_item.runs]) if _paragraph_item.runs else float(self._model.default_size)
       _line_mult = max(1.0, float(getattr(_paragraph_item, "line_spacing", 240)) / 240.0)
-      _extra_spacing_pango = int(round(max(0.0, (_line_mult - 1.0) * _base_pt) * float(Pango.SCALE)))
-      _layout.set_spacing(_extra_spacing_pango)
+      _extra_leading_px = int(round((_line_mult - 1.0) * _base_pt * (96.0 / 72.0)))
+      _layout.set_spacing(max(0, _extra_leading_px) * Pango.SCALE)
 
       _alignment_map = {
         "left": Pango.Alignment.LEFT,
@@ -6440,36 +6460,41 @@ class _document_window(Gtk.Window):
       }
       _layout.set_alignment(_alignment_map.get(_paragraph_item.align, Pango.Alignment.LEFT))
       _layout.set_justify(_paragraph_item.align == "justify")
-      if _line1_indent_pt != 0.0:
-        _layout.set_indent(int(round(_line1_indent_pt * Pango.SCALE)))
+      if _line1_indent_px != 0:
+        _layout.set_indent(_line1_indent_px * Pango.SCALE)  # Apply first-line indent in 96-DPI Pango units.
+
+      # Build 96-DPI tab array relative to line 1's left start so tabs match Gtk.TextView.
       _tab_align_map = {
         "left": Pango.TabAlign.LEFT,
         "center": getattr(Pango.TabAlign, "CENTER", Pango.TabAlign.LEFT),
         "right": getattr(Pango.TabAlign, "RIGHT", Pango.TabAlign.LEFT),
         "decimal": getattr(Pango.TabAlign, "DECIMAL", Pango.TabAlign.LEFT)
       }
-      _line_origin_pt = ((_target_offset - _list_left_points) + _line1_indent_pt) if _is_list else (_user_left_points + _line1_indent_pt)
+      _line_origin_px = _base_left_px + _line1_indent_px
       _print_stops = []
-      _last_tab_pt = 0.0
+      _last_tab_px = 0
       for _stop_twips, _stop_align in getattr(_paragraph_item, "tab_stops", []):
-        _rel_pt = (float(_stop_twips) / 20.0) - _line_origin_pt
-        if _rel_pt > 0.0:
-          _print_stops.append((_tab_align_map.get(_stop_align, Pango.TabAlign.LEFT), _rel_pt))
-          _last_tab_pt = max(_last_tab_pt, _rel_pt)
-      _abs_cursor_pt = _line_origin_pt + _last_tab_pt
-      _next_grid_pt = (int(_abs_cursor_pt // _default_tab_pt) + 1) * _default_tab_pt
+        _rel_px = int(round(float(_stop_twips) * _pixels_per_twip)) - _line_origin_px
+        if _rel_px > 0:
+          _print_stops.append((_tab_align_map.get(_stop_align, Pango.TabAlign.LEFT), _rel_px))
+          _last_tab_px = max(_last_tab_px, _rel_px)
+
+      # Pad with 16 default 0.5-inch (48 px) tab stops past the final custom stop.
+      _abs_cursor_px = _line_origin_px + _last_tab_px
+      _next_grid_px = ((_abs_cursor_px // _default_tab_px) + 1) * _default_tab_px
       _pad_idx = 0
       while _pad_idx < 16:
-        _rel_grid_pt = _next_grid_pt - _line_origin_pt
-        if _rel_grid_pt > 0.0:
-          _print_stops.append((Pango.TabAlign.LEFT, _rel_grid_pt))
+        _rel_grid_px = _next_grid_px - _line_origin_px
+        if _rel_grid_px > 0:
+          _print_stops.append((Pango.TabAlign.LEFT, _rel_grid_px))
           _pad_idx += 1
-        _next_grid_pt += _default_tab_pt
-      _tab_array = Pango.TabArray.new(len(_print_stops), False)
-      for _tab_index, (_pango_align, _stop_pt) in enumerate(_print_stops):
-        _tab_array.set_tab(_tab_index, _pango_align, int(round(_stop_pt * Pango.SCALE)))
+        _next_grid_px += _default_tab_px
+      _tab_array = Pango.TabArray.new(len(_print_stops), True)
+      for _tab_index, (_pango_align, _stop_px) in enumerate(_print_stops):
+        _tab_array.set_tab(_tab_index, _pango_align, _stop_px)
       _layout.set_tabs(_tab_array)
 
+      # Build Pango markup across all runs (or a zero-width space to preserve empty paragraph height).
       _markup_chunks = []
       if _paragraph_item.runs:
         for _run in _paragraph_item.runs:
@@ -6480,6 +6505,7 @@ class _document_window(Gtk.Window):
         _markup_chunks.append(_build_run_markup(_empty_run, u"\u200b", False))
       _layout.set_markup(u"".join(_markup_chunks))
 
+      # Return body layout plus drawing entries (marker first if list, then body).
       _entries = [(_layout, _base_left_points)]
       if _marker_entry is not None:
         _entries.insert(0, _marker_entry)
@@ -6488,12 +6514,13 @@ class _document_window(Gtk.Window):
       return _result
 
     def _begin_print(_print_operation, _context):
-      # Pre-measure every paragraph layout in 72-DPI points honoring \pagebb and \keepn pagination rules.
+      # Pre-measure every paragraph layout and paginate in 72-DPI points honoring \pagebb and \keepn.
       del _pages[:]
       _active_setup = _context.get_page_setup()
       _physical_width_pt = float(_context.get_width())
       _physical_height_pt = float(_context.get_height())
       if _active_setup is not None:
+        # Add page setup margins back so _physical_width_pt and _physical_height_pt reflect full sheet size.
         _physical_width_pt += (
           float(_active_setup.get_left_margin(Gtk.Unit.POINTS))
           + float(_active_setup.get_right_margin(Gtk.Unit.POINTS))
@@ -6506,6 +6533,7 @@ class _document_window(Gtk.Window):
       _new_width_twips = int(round(_physical_width_pt * 20.0))
       _new_height_twips = int(round(_physical_height_pt * 20.0))
       if _new_width_twips != self._model.paper_width or _new_height_twips != self._model.paper_height:
+        # Sync updated paper dimensions from Print Setup back into the document model.
         _sel_start, _sel_end = self._get_model_selection()
         self._model._push_undo(_sel_start)
         self._model.paper_width = _new_width_twips
@@ -6513,7 +6541,6 @@ class _document_window(Gtk.Window):
         self._model.modified = True
         self._sync_view_from_model(_sel_start, _sel_end)
 
-      _cairo_context = _context.get_cairo_context()
       _margin_left_pt = float(self._model.margin_left) / 20.0
       _margin_right_pt = float(self._model.margin_right) / 20.0
       _margin_top_pt = float(self._model.margin_top) / 20.0
@@ -6521,53 +6548,51 @@ class _document_window(Gtk.Window):
       _content_width = max(1.0, _physical_width_pt - _margin_left_pt - _margin_right_pt)
       _content_height = max(1.0, _physical_height_pt - _margin_top_pt - _margin_bottom_pt)
 
-      # Pre-measure all paragraphs so \keepn chains can check combined block height cleanly.
+      # Measure each paragraph's 96-DPI Pango layout and convert logical height to 72-DPI points.
+      _pt_per_px = 72.0 / 96.0
       _measured = []
       for _paragraph_index in range(len(self._model.paragraphs)):
         _para_item = self._model.paragraphs[_paragraph_index]
         _space_before_pt = max(0.0, float(getattr(_para_item, "space_before", 0)) / 20.0)
         _space_after_pt = max(0.0, float(getattr(_para_item, "space_after", 0)) / 20.0)
         _body_layout, _entries = _create_paragraph_entries(_context, _paragraph_index, _content_width)
-        PangoCairo.update_layout(_cairo_context, _body_layout)
         _, _logical_rectangle = _body_layout.get_extents()
-        _paragraph_height = float(_logical_rectangle.height) / float(Pango.SCALE)
+        _paragraph_height = (float(_logical_rectangle.height) / float(Pango.SCALE)) * _pt_per_px
         _measured.append((_para_item, _space_before_pt, _paragraph_height, _space_after_pt, _entries))
 
+      # Flow measured paragraphs across pages while keeping \keepn chains together.
       _current_page = []
       _cursor_vertical = _margin_top_pt
       _para_count = len(_measured)
       for _paragraph_index in range(_para_count):
         _para_item, _space_before_pt, _paragraph_height, _space_after_pt, _entries = _measured[_paragraph_index]
         if _current_page and bool(getattr(_para_item, "page_break_before", False)):
-          _pages.append(_current_page)  # Honour \pagebb when not already at the top of a page.
+          _pages.append(_current_page)  # Start a fresh page when \pagebb is set on the paragraph.
           _current_page = []
           _cursor_vertical = _margin_top_pt
-
-        _effective_before_pt = _space_before_pt if _current_page else 0.0
+        _effective_before_pt = _space_before_pt if _current_page else 0.0  # Suppress space_before at top of page.
         _required_height = _effective_before_pt + _paragraph_height
         if bool(getattr(_para_item, "keep_next", False)) and (_paragraph_index + 1) < _para_count:
+          # Accumulate following chained paragraphs so headings stay attached to body text.
           _chain_idx = _paragraph_index + 1
           _chain_done = False
           while _chain_idx < _para_count and not _chain_done:
-            _nxt_item, _nxt_before, _nxt_height, _nxt_after, _ = _measured[_chain_idx]
+            _nxt_item, _nxt_before, _nxt_height, _, _ = _measured[_chain_idx]
             if _chain_idx > (_paragraph_index + 1) and bool(getattr(_nxt_item, "page_break_before", False)):
-              _chain_done = True
+              _chain_done = True  # Stop chain before a subsequent explicit page break.
             else:
               _required_height += _measured[_chain_idx - 1][3] + _nxt_before + _nxt_height
               if not bool(getattr(_nxt_item, "keep_next", False)) or _required_height >= _content_height:
                 _chain_done = True
               _chain_idx += 1
-          _required_height = min(_required_height, _content_height)  # Cap oversized chains at one full page.
-
+          _required_height = min(_required_height, _content_height)
         if _current_page and (_cursor_vertical + _required_height) > (_margin_top_pt + _content_height):
-          _pages.append(_current_page)
+          _pages.append(_current_page)  # Break page when the paragraph or keep-next chain overflows.
           _current_page = []
           _cursor_vertical = _margin_top_pt
           _effective_before_pt = 0.0
-
         _cursor_vertical += _effective_before_pt
         for _entry_layout, _entry_left in _entries:
-          PangoCairo.update_layout(_cairo_context, _entry_layout)
           _current_page.append((_entry_layout, _entry_left, _cursor_vertical))
         _cursor_vertical += _paragraph_height + _space_after_pt
 
@@ -6576,14 +6601,15 @@ class _document_window(Gtk.Window):
       if not _pages:
         _pages.append([])
       _print_operation.set_n_pages(len(_pages))
-      return
 
     def _render_page_to_cairo(_cairo_context, _page_number):
-      # Render all pre-laid-out paragraphs assigned to _page_number onto a Cairo context.
+      # Paint all 96-DPI Pango layouts for _page_number scaled to 72-DPI page coordinates.
       if 0 <= _page_number < len(_pages):
+        _pt_per_px = 72.0 / 96.0  # Convert 96-DPI Pango layout coordinates to 72-DPI print points.
         for _layout, _position_horizontal, _position_vertical in _pages[_page_number]:
           _cairo_context.save()
           _cairo_context.move_to(_position_horizontal, _position_vertical)
+          _cairo_context.scale(_pt_per_px, _pt_per_px)
           PangoCairo.update_layout(_cairo_context, _layout)
           PangoCairo.show_layout(_cairo_context, _layout)
           _cairo_context.restore()
@@ -6597,6 +6623,9 @@ class _document_window(Gtk.Window):
       _preview_scale = 96.0 / 72.0
       _recording_surface = cairo.RecordingSurface(cairo.CONTENT_COLOR_ALPHA, None)
       _recording_context = cairo.Context(_recording_surface)
+      _font_options = cairo.FontOptions()
+      _font_options.set_hint_metrics(cairo.HINT_METRICS_ON)
+      _recording_context.set_font_options(_font_options)
       _context.set_cairo_context(_recording_context, 72.0, 72.0)
       _begin_print(_print_operation, _context)
 
@@ -6650,6 +6679,7 @@ class _document_window(Gtk.Window):
         _alloc = _drawing_widget.get_allocation()
         _scaled_width = _sheet_width_pt * _preview_scale
         _offset_x = max(20.0, (float(_alloc.width) - _scaled_width) / 2.0)
+        _cairo_context.set_font_options(_font_options)
         _cairo_context.set_source_rgb(0.5, 0.5, 0.5)
         _cairo_context.paint()
         _cairo_context.save()
