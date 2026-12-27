@@ -120,6 +120,7 @@
 #  26 Dec 26         - Updated font dialog to match style font dialog - MT
 #                    - Fixed indentation in print preview - MT
 #                    - Fixed the print preview layout - MT
+#              0.11  - Open a new document if file doesn't exist - MT
 #
 #
 #  To Do:            - Fix Tabs in list items ?
@@ -131,7 +132,7 @@ import re
 import gi
 
 NAME = "py-pad"
-VERSION = "0.10.0067"
+VERSION = "0.11.0069"
 DATE = "27 Dec 26"
 AUTHOR = "MT"
 
@@ -1410,7 +1411,10 @@ class _document_window(Gtk.Window):
     # Render the initial empty document and load any file passed on the command line.
     self._sync_view_from_model((0, 0), (0, 0))
     if self._current_file is not None:
-      self._load_file(self._current_file)  # Load initial file passed via CLI argument.
+      if os.path.exists(self._current_file):
+        self._load_file(self._current_file)  # Load existing file passed via CLI argument.
+      else:
+        self._model.modified = False  # Keep pre-assigned filename for new file without touching disk.
     self._update_title()  # Set window title with filename and modified indicator.
     self._textview.grab_focus()  # Set keyboard focus to the text view.
     return
@@ -7464,20 +7468,35 @@ class _document_window(Gtk.Window):
     return _result
 
   def _load_file(self, _path):
-    #  Load an RTF or UTF-8 plain-text file into self._model and sync the view.
-    with open(_path, "rb") as _file_handle:
-      _raw = _file_handle.read()  # Read raw file bytes from disk.
-    if _raw.lstrip().startswith(b"{\\rtf"):
-      self._deserialize_rtf(_raw)  # Parse RTF document and merge its stylesheet into self._model.styles.
-    else:
-      self._model._clear()  # Reset model and default styles before loading plain text.
-      self._model._insert_text(0, 0, _raw.decode("utf-8", errors="replace"))  # Insert decoded UTF-8 text.
-      self._model.modified = False  # Mark freshly loaded plain-text file as unmodified.
-    self._current_file = _path  # Record active file path on window.
+    # Load an RTF or UTF-8 plain-text file into self._model and sync the view.
+    _loaded = False
+    try:
+      with open(_path, "rb") as _file_handle:
+        _raw = _file_handle.read()  # Read raw file bytes from disk.
+      if _raw.lstrip().startswith(b"{\\rtf"):
+        self._deserialize_rtf(_raw)  # Parse RTF document and merge its stylesheet into self._model.styles.
+      else:
+        self._model._clear()  # Reset model and default styles before loading plain text.
+        self._model._insert_text(0, 0, _raw.decode("utf-8", errors="replace"))  # Insert decoded UTF-8 text.
+        self._model.modified = False  # Mark freshly loaded plain-text file as unmodified.
+      self._current_file = _path  # Record active file path on window.
+      _loaded = True
+    except (OSError, IOError) as _err:
+      self._current_file = None  # Fall back to Untitled if the existing file cannot be read.
+      _dialog = Gtk.MessageDialog(
+        transient_for=self,
+        modal=True,
+        message_type=Gtk.MessageType.ERROR,
+        buttons=Gtk.ButtonsType.OK,
+        text='Could not open "' + os.path.basename(_path) + '"'
+      )
+      _dialog.format_secondary_text(_err.strerror if getattr(_err, "strerror", None) else "Unable to read file.")
+      _dialog.run()
+      _dialog.destroy()
     self._rebuild_style_combo()  # Refresh style dropdown with any styles loaded from the document.
     self._sync_view_from_model((0, 0), (0, 0))  # Render loaded document and sync toolbar state.
     self._textview.grab_focus()  # Return keyboard focus to the text editor.
-    _result = None
+    _result = _loaded
     return _result
 
   def _rtf_font_family_tags(self, _font_name):

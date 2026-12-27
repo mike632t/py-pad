@@ -221,6 +221,10 @@ Shall we start with the next steps on the to do list (or let me know if you spot
 * **Bug Fix:**
   * [X] Fixed discrepancy between print preview and text view by measuring layouts via `Gtk.TextView`'s 96-DPI Pango context scaled to 72 DPI, applying list first-line indent/marker collision snapping, and enabling `HINT_METRICS_ON`.
 
+* **Open File**
+  * [X] Opens a new window if the filename specified on the command line doesn't exist but does create it until it is saved
+
+
 
 ## To Do
 
