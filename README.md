@@ -11,8 +11,8 @@ with minimal intervention (mostly just tidying up the comments and creating
 this README!).
 
 <p align="center">
-  <img src="img/main-window.png" alt="main window" width="360">
-  <img src="img/print-preview.png" alt="print preview" width="360">
+  <img src="img/main-window.png" alt="main window" height=415 width="360">
+  <img src="img/print-preview.png" alt="print preview" height=415 width="360">
 </p>
 
 ### Requirements
