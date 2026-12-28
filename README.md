@@ -81,9 +81,9 @@ and orientation to be modified.
 
 #### Menus
 
-* **File** - `New` (`Ctrl+N`), `Open...` (`Ctrl+O`), `Save` (`Ctrl+S`), `Save As...` (`Ctrl+Shift+S`), `Page Setup...`, `Print...` (`Ctrl+P`), and `Quit` (`Ctrl+Q`).
-* **Edit** - `Undo` (`Ctrl+Z`), `Redo` (`Ctrl+Y`), `Cut` (`Ctrl+X`), `Copy` (`Ctrl+C`), `Paste` (`Ctrl+V`), `Paste Unformatted` (`Ctrl+Shift+V`), and `Select All` (`Ctrl+A`).
-* **Search** - `Find...` (`Ctrl+F`), `Find Next` (`Ctrl+G`), `Find Previous` (`Ctrl+Shift+G`), and `Replace...` (`Ctrl+H`).
+* **File** - `New`, `Open...`, `Save`, `Save As...`, `Page Setup...`, `Print...` and `Quit`.
+* **Edit** - `Undo`, `Redo`, `Cut`, `Copy`, `Paste`, `Paste Unformatted`, and `Select All`.
+* **Search** - `Find...`, `Find Next`, `Find Previous`, and `Replace...`.
 * **View** - `Toolbar`, `Format Bar` and `Ruler`
 * **Format** - `Font...`, `Paragraph...`, `Tabs...`, `Style...` and `Bullets and Numbering...`
 * **Tools** - `Spellcheck`, `Language`
@@ -112,14 +112,13 @@ attributes, indentation and alignment.
 * **Colour** - `Text Colour` - Change the text colour.
 
 
-#### Keyboard shortcuts
+#### Keyboard Shortcuts
 
-* New (`Ctrl+N`), Open (`Ctrl+O`), Save (`Ctrl+S`), Print (`Ctrl+P`)
-* Bold (`Ctrl+B`), Italic (`Ctrl+I`), Underline (`Ctrl+U`),
-* Subscript (`Ctrl+=`), Superscript (`Ctrl+Shift+=`), Strikethrough (`Ctrl+Shift+X`)
-* Cut (`Ctrl+X`), Copy (`Ctrl+C`), Paste (`Ctrl+V`), Paste Unformatted (`Ctrl+Shift+V`)
-* Undo (`Ctrl+Z`), Redo (`Ctrl+Y`)
-* Find (`Ctrl+F`), Replace (`Ctrl+H`)
+* **File** - `New` (`Ctrl+N`), `Open...` (`Ctrl+O`), `Save` (`Ctrl+S`), `Save As...` (`Ctrl+Shift+S`), `Print...` (`Ctrl+P`), and `Quit` (`Ctrl+Q`).
+* **Edit** - `Undo` (`Ctrl+Z`), `Redo` (`Ctrl+Y`), `Cut` (`Ctrl+X`)(`Shift+Delete`), `Copy` (`Ctrl+C`), `Paste` (`Ctrl+V`)(`Shift-Insert`), `Paste Unformatted` (`Ctrl+Shift+V`), and `Select All` (`Ctrl+A`).
+* **Search** - `Find...` (`Ctrl+F`), `Find Next` (`Ctrl+G`), `Find Previous` (`Ctrl+Shift+G`), and `Replace...` (`Ctrl+H`).
+* **Attributes** - `Bold` (`Ctrl+B`), `Italic` (`Ctrl+I`), `Underline` (`Ctrl+U`) - Control text appearance.
+* **Modifiers** - Subscript (`Ctrl+=`), Superscript (`Ctrl+Shift+=`), Strike-through (`Ctrl+Shift+X`)
 
 
 ### Installation
