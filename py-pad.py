@@ -130,6 +130,7 @@
 #                    - Replaced  buttons on the print preview window with a
 #                      toolbar - MT
 #                    - Added 'Ctrl+Space' to reset any font attributes - MT
+#                    - Tweaked print preview toolbar layout - MT
 #
 #  To Do:            - Support for tables, images and headers/footers.
 #                    - Add multi document interface.
@@ -146,7 +147,7 @@ import re
 import gi
 
 NAME = "py-pad"
-VERSION = "0.11.0075"
+VERSION = "0.11.0076"
 DATE = "28 Dec 26"
 AUTHOR = "MT"
 
@@ -7013,6 +7014,7 @@ class _document_window(Gtk.Window):
 
     def _on_preview(_print_operation, _preview_context, _context, _parent_window):
       #  Display built-in Print Preview matching the standard desktop preview toolbar and editor backdrop.
+      _result = None  # Initialize single-exit return value.
       _base_scale = 96.0 / 72.0  # Base 100% scale converting 72-DPI points to 96-DPI screen pixels.
       _recording_surface = cairo.RecordingSurface(cairo.CONTENT_COLOR_ALPHA, None)  # Off-screen Cairo surface.
       _recording_context = cairo.Context(_recording_surface)  # Cairo context used to paginate layouts.
@@ -7024,9 +7026,7 @@ class _document_window(Gtk.Window):
 
       _sheet_width_pt = _chosen_dimensions[0][0] if _chosen_dimensions[0] is not None else float(_context.get_width())
       _sheet_height_pt = _chosen_dimensions[0][1] if _chosen_dimensions[0] is not None else float(_context.get_height())
-      _preview_state = {
-        "page": 0, "zoom": 1.0, "zoom_mode": "100", "syncing_ui": False
-      }  # Track active page, zoom multiplier, highlighted zoom mode ("fit_page", "fit_width", "100", "custom"), and guard.
+      _preview_state = {"page": 0, "zoom": 1.0, "zoom_mode": "100", "syncing_ui": False}  # Track active page, zoom multiplier, highlighted zoom mode ("fit_page", "fit_width", "100", "custom"), and guard.
       _preview_closed = [False]  # Guard against duplicate end_preview notifications on window close.
 
       _preview_window = Gtk.Window(title="Print Preview - " + NAME)  # Create Print Preview top-level window.
@@ -7066,12 +7066,13 @@ class _document_window(Gtk.Window):
         _tb_btn.set_tooltip_text(_tb_tip)  # Attach descriptive hover tooltip to each toolbar button.
 
       # Direct page number entry box paired with "(X of Y)" label.
-      _page_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-      _page_box.set_margin_start(4)
+      _page_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+      _page_box.set_margin_start(6)  # Widen gap between Down button and page number box to match GTK preview.
       _page_box.set_margin_end(8)
       _page_entry = Gtk.Entry()  # Editable 1-based page number jump box.
-      _page_entry.set_width_chars(4)
-      _page_entry.set_max_width_chars(5)
+      _page_entry.set_width_chars(6)  # Widen page entry box to match native GTK preview proportions.
+      _page_entry.set_max_width_chars(6)
+      _page_entry.set_valign(Gtk.Align.CENTER)  # Prevent Gtk.Toolbar from stretching entry height vertically.
       _page_entry.set_alignment(0.0)
       _page_entry.set_tooltip_text("Enter page number and press Enter")
       _page_of_label = Gtk.Label()  # Display "(1 of N)" status text beside the page entry box.
@@ -7082,7 +7083,7 @@ class _document_window(Gtk.Window):
 
       _group_spacer = Gtk.SeparatorToolItem()  # Visual gap separating page navigation from zoom buttons.
       _group_spacer.set_draw(False)
-      _group_spacer.set_size_request(18, -1)
+      _group_spacer.set_size_request(58, -1)
 
       for _item in [
         _prev_btn, _next_btn, _page_item,
@@ -7247,8 +7248,9 @@ class _document_window(Gtk.Window):
 
       _refresh_navigation()
       _preview_window.show_all()
-      _preview_result = True  # Indicate custom preview window handled the preview signal.
-      return _preview_result
+      _preview_window.set_focus(None)  # Clear initial focus so no toolbar button is highlighted on open.
+      _result = True  # Indicate custom preview window handled the preview signal.
+      return _result
 
     # Connect print lifecycle signals and execute modal print dialog.
     _operation.connect("begin-print", _begin_print)
