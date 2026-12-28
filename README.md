@@ -117,8 +117,8 @@ attributes, indentation and alignment.
 * **File** - `New` (`Ctrl+N`), `Open...` (`Ctrl+O`), `Save` (`Ctrl+S`), `Save As...` (`Ctrl+Shift+S`), `Print...` (`Ctrl+P`), and `Quit` (`Ctrl+Q`).
 * **Edit** - `Undo` (`Ctrl+Z`), `Redo` (`Ctrl+Y`), `Cut` (`Ctrl+X`)(`Shift+Delete`), `Copy` (`Ctrl+C`), `Paste` (`Ctrl+V`)(`Shift-Insert`), `Paste Unformatted` (`Ctrl+Shift+V`), and `Select All` (`Ctrl+A`).
 * **Search** - `Find...` (`Ctrl+F`), `Find Next` (`Ctrl+G`), `Find Previous` (`Ctrl+Shift+G`), and `Replace...` (`Ctrl+H`).
-* **Attributes** - `Bold` (`Ctrl+B`), `Italic` (`Ctrl+I`), `Underline` (`Ctrl+U`) - Control text appearance.
-* **Modifiers** - Subscript (`Ctrl+=`), Superscript (`Ctrl+Shift+=`), Strike-through (`Ctrl+Shift+X`)
+* **Attributes** - `Bold` (`Ctrl+B`), `Italic` (`Ctrl+I`), and `Underline` (`Ctrl+U`).
+* **Modifiers** - Subscript (`Ctrl+=`), Superscript (`Ctrl+Shift+=`), Strike-through (`Ctrl+Shift+X`) , and `Hidden` (`Ctrl+Shift+H`).
 
 
 ### Installation
