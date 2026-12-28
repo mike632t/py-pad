@@ -125,12 +125,16 @@
 #  28 Dec 26         - Improved compliance with RTF standards used by other
 #                      word processors - MT
 #             (0072) - Added support for hidden text - MT
+#                    - Updated ruler bar to include markers left, right and
+#                      first line indentation - MT
+#                    - Replaced  buttons on the print preview window with a
+#                      toolbar - MT
 #
+#  To Do:            - Support for tables, images and headers/footers.
+#                    - Add multi document interface.
 #
-#  To Do:            -
-#
-#  Known Issues:     - Tabs can only be Left aligned.
-#                    - Trailing white space does not wrap to next line.
+#  Issues:           - Tabs can only be Left aligned.
+#                    - Trailing white space do not wrap to next line.
 #                    - Nested lists are not supported.
 #
 #
@@ -146,7 +150,7 @@ DATE = "28 Dec 26"
 AUTHOR = "MT"
 
 DEFAULT_WIDTH = 900  # Initial windows size
-DEFAULT_HEIGHT = 750
+DEFAULT_HEIGHT = 1024
 PAGE_WIDTH = 680
 PAPER_WIDTH = 11906  # A4 paper width in twips (210 mm / 595.3 pt).
 PAGE_HEIGHT = 900
@@ -2761,7 +2765,7 @@ class _document_window(Gtk.Window):
       _response = _dialog.run()
       _dialog.destroy()
       if _response == Gtk.ResponseType.YES:
-        _proceed = self._on_file_save(None)
+        _proceed = self._on_save(None)
       elif _response == Gtk.ResponseType.NO:
         _proceed = True
       else:
@@ -3259,23 +3263,104 @@ class _document_window(Gtk.Window):
     _result = _toolbar
     return _result
 
+  def _draw_indent_markers(self, _cairo_context, _band_top, _band_bottom, _printable_start, _printable_end, _active_para):
+    #  Draw WordPad-style first-line, hanging, left-indent, and right-indent markers along the ruler band.
+    _result = None  # Initialize single-exit return value.
+    _pixels_per_twip = 96.0 / 1440.0  # Convert twips (1440 per inch) to 96-DPI screen pixels.
+    _is_list = (_active_para.list_style != "none")  # True when active paragraph uses bullet or number markers.
+    _left_twips = int(getattr(_active_para, "left_indent", 0))  # Read active left indent in twips.
+    _first_twips = int(getattr(_active_para, "first_indent", 0))  # Read active first-line indent offset in twips.
+    _right_twips = int(getattr(_active_para, "right_indent", 0))  # Read active right indent in twips.
+
+    # Override marker positions from live drag state while dragging an indent marker.
+    _drag_state = getattr(self, "_ruler_drag", None)
+    if _drag_state is not None and _drag_state.get("kind") == "indent":
+      _marker_kind = _drag_state.get("marker", "")
+      if _marker_kind in ("left", "hanging"):
+        _left_twips = _drag_state["left_twips"]
+        _first_twips = _drag_state["first_twips"]
+      elif _marker_kind == "first":
+        _first_twips = _drag_state["first_twips"]
+      elif _marker_kind == "right":
+        _right_twips = _drag_state["right_twips"]
+
+    # Compute screen X coordinates for the four WordPad-style indent controls.
+    if _is_list:
+      _body_x = _printable_start + (float(720 + _left_twips) * _pixels_per_twip)  # List body left edge.
+      _first_x = _printable_start + (float(360 + _left_twips + _first_twips) * _pixels_per_twip)  # List marker edge.
+    else:
+      _body_x = _printable_start + (float(_left_twips) * _pixels_per_twip)  # Normal paragraph left edge.
+      _first_x = _printable_start + (float(_left_twips + _first_twips) * _pixels_per_twip)  # First-line edge.
+    _right_x = _printable_end - (float(_right_twips) * _pixels_per_twip)  # Paragraph right margin edge.
+
+    def _fill_and_stroke_marker():
+      #  Fill the active marker path light off-white and outline it in dark charcoal.
+      _paint_result = None  # Initialize single-exit return value.
+      _cairo_context.set_source_rgb(0.96, 0.96, 0.96)  # Fill marker body crisp off-white.
+      _cairo_context.fill_preserve()
+      _cairo_context.set_source_rgb(0.12, 0.12, 0.12)  # Stroke sharp 1-pixel charcoal border.
+      _cairo_context.set_line_width(1.0)
+      _cairo_context.stroke()
+      return _paint_result
+
+    _cairo_context.save()
+    _half_w = 4.5  # Half-width of each 9-pixel wide marker body.
+
+    # Paint top downward pentagon for First-Line Indent at _first_x.
+    _top_y = round(_band_top) - 1.5  # Extend slightly above top ruler border like WordPad/LibreOffice.
+    _fx = round(_first_x) + 0.5  # Snap apex to half-pixel grid for crisp vertical edges.
+    _cairo_context.move_to(_fx - _half_w, _top_y)
+    _cairo_context.line_to(_fx + _half_w, _top_y)
+    _cairo_context.line_to(_fx + _half_w, _top_y + 4.0)
+    _cairo_context.line_to(_fx, _top_y + 8.5)
+    _cairo_context.line_to(_fx - _half_w, _top_y + 4.0)
+    _cairo_context.close_path()
+    _fill_and_stroke_marker()
+
+    # Paint bottom-left rectangular base block (Left Indent) + upward pentagon (Hanging Indent) at _body_x.
+    _bot_y = round(_band_bottom) + 1.5  # Extend slightly below bottom ruler border like WordPad/LibreOffice.
+    _bx = round(_body_x) + 0.5  # Snap apex to half-pixel grid for crisp vertical edges.
+    _cairo_context.rectangle(_bx - _half_w, _bot_y - 3.5, _half_w * 2.0, 3.5)  # Bottom rectangular Left Indent block.
+    _fill_and_stroke_marker()
+    _cairo_context.move_to(_bx, _bot_y - 11.5)  # Upward-pointing Hanging Indent pentagon apex.
+    _cairo_context.line_to(_bx + _half_w, _bot_y - 7.0)
+    _cairo_context.line_to(_bx + _half_w, _bot_y - 3.5)
+    _cairo_context.line_to(_bx - _half_w, _bot_y - 3.5)
+    _cairo_context.line_to(_bx - _half_w, _bot_y - 7.0)
+    _cairo_context.close_path()
+    _fill_and_stroke_marker()
+
+    # Paint bottom-right upward pentagon at _right_x matching the full 11.5-pixel height of the left markers.
+    _rx = round(_right_x) + 0.5  # Snap apex to half-pixel grid for crisp vertical edges.
+    _cairo_context.move_to(_rx, _bot_y - 11.5)  # Match top apex height of left-hand Hanging Indent marker.
+    _cairo_context.line_to(_rx + _half_w, _bot_y - 7.0)
+    _cairo_context.line_to(_rx + _half_w, _bot_y)
+    _cairo_context.line_to(_rx - _half_w, _bot_y)
+    _cairo_context.line_to(_rx - _half_w, _bot_y - 7.0)
+    _cairo_context.close_path()
+    _fill_and_stroke_marker()
+
+    _cairo_context.restore()
+    return _result
+
   def _draw_ruler_bar(self, _widget, _cairo_context):
-    # Draw the horizontal ruler with active tab-alignment indicator, tick marks, and tab stops.
-    _alloc = _widget.get_allocation()
-    _bar_width = float(_alloc.width)
-    _bar_height = float(_alloc.height)
+    #  Draw the horizontal ruler with active tab-alignment indicator, tick marks, tab stops, and indent markers.
+    _result = False  # Initialize single-exit return value.
+    _alloc = _widget.get_allocation()  # Query current ruler widget dimensions in pixels.
+    _bar_width = float(_alloc.width)  # Total ruler bar width in pixels.
+    _bar_height = float(_alloc.height)  # Total ruler bar height in pixels.
 
     # Paint ruler bar background matching the window chrome.
     _cairo_context.set_source_rgb(0.92, 0.92, 0.92)
     _cairo_context.rectangle(0.0, 0.0, _bar_width, _bar_height)
     _cairo_context.fill()
 
-    _pixels_per_twip = 96.0 / 1440.0
+    _pixels_per_twip = 96.0 / 1440.0  # Convert twips (1440 per inch) to 96-DPI screen pixels.
     _sheet_left, _sheet_width, _printable_start, _printable_end, _active_para = self._ruler_geometry(_widget)
 
-    _band_top = 4.0
-    _band_height = max(12.0, _bar_height - 8.0)
-    _band_bottom = _band_top + _band_height
+    _band_top = 4.0  # Top Y coordinate of the ruler scale band in pixels.
+    _band_height = max(12.0, _bar_height - 8.0)  # Vertical height of the ruler scale band.
+    _band_bottom = _band_top + _band_height  # Bottom Y coordinate of the ruler scale band.
 
     # Shade left and right page margins light grey and printable area crisp white.
     _cairo_context.set_source_rgb(0.82, 0.82, 0.82)
@@ -3294,52 +3379,55 @@ class _document_window(Gtk.Window):
     # Draw 1/8-inch ticks and inch numerals measured from the left printable margin.
     _cairo_context.select_font_face("Sans", cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_NORMAL)
     _cairo_context.set_font_size(9.0)
-    _max_twips = int(max(0, self._model.paper_width - self._model.margin_left))
-    _tick_twips = 180
+    _max_twips = int(max(0, self._model.paper_width - self._model.margin_left))  # Maximum visible scale span in twips.
+    _tick_twips = 180  # Step across the ruler in 1/8-inch (180-twip) increments.
     while _tick_twips <= _max_twips:
-      _tick_x = round(_printable_start + (float(_tick_twips) * _pixels_per_twip)) + 0.5
+      _tick_x = round(_printable_start + (float(_tick_twips) * _pixels_per_twip)) + 0.5  # Snap tick to pixel grid.
       if _tick_twips % 1440 == 0:
-        _inch_label = format(_tick_twips // 1440, "d")
-        _extents = _cairo_context.text_extents(_inch_label)
+        _inch_label = format(_tick_twips // 1440, "d")  # Format whole-inch label numeral.
+        _extents = _cairo_context.text_extents(_inch_label)  # Measure label width to center over the inch mark.
         _cairo_context.set_source_rgb(0.20, 0.20, 0.20)
         _cairo_context.move_to(_tick_x - (_extents.width / 2.0), _band_top + (_band_height / 2.0) + 3.0)
         _cairo_context.show_text(_inch_label)
       elif _tick_twips % 720 == 0:
         _cairo_context.set_source_rgb(0.35, 0.35, 0.35)
-        _cairo_context.move_to(_tick_x, _band_top + 4.0)
+        _cairo_context.move_to(_tick_x, _band_top + 4.0)  # Draw medium half-inch tick mark.
         _cairo_context.line_to(_tick_x, _band_bottom - 4.0)
         _cairo_context.stroke()
       else:
         _cairo_context.set_source_rgb(0.45, 0.45, 0.45)
-        _cairo_context.move_to(_tick_x, _band_bottom - 5.0)
+        _cairo_context.move_to(_tick_x, _band_bottom - 5.0)  # Draw short eighth-inch tick mark at bottom edge.
         _cairo_context.line_to(_tick_x, _band_bottom - 1.0)
         _cairo_context.stroke()
       _tick_twips += 180
 
     # Render active paragraph tab stops (and any live drag preview stop) as Left markers along the ruler.
-    _drag_state = getattr(self, "_ruler_drag", None)
-    _displayed_stops = list(getattr(_active_para, "tab_stops", []))
-    if _drag_state is not None:
-      _orig_index = _drag_state.get("index", -1)
+    _drag_state = getattr(self, "_ruler_drag", None)  # Inspect active ruler drag state if dragging.
+    _displayed_stops = list(getattr(_active_para, "tab_stops", []))  # Copy active paragraph custom tab stops.
+    if _drag_state is not None and _drag_state.get("kind", "tab") == "tab":
+      _orig_index = _drag_state.get("index", -1)  # Index of tab stop being dragged, or -1 if new.
       if 0 <= _orig_index < len(_displayed_stops):
-        _displayed_stops.pop(_orig_index)
+        _displayed_stops.pop(_orig_index)  # Remove original stop position while previewing dragged stop.
       if not _drag_state.get("torn_off", False):
-        _displayed_stops.append((_drag_state["pos_twips"], _drag_state.get("align", "left")))
+        _displayed_stops.append((_drag_state["pos_twips"], _drag_state.get("align", "left")))  # Add live preview.
     for _stop_twips, _stop_align in _displayed_stops:
-      _stop_x = _printable_start + (float(_stop_twips) * _pixels_per_twip)
-      self._draw_tab_glyph(_cairo_context, _stop_x, _band_bottom - 2.0, _stop_align)
+      _stop_x = _printable_start + (float(_stop_twips) * _pixels_per_twip)  # Convert stop twips to screen pixels.
+      self._draw_tab_glyph(_cairo_context, _stop_x, _band_bottom - 2.0, _stop_align)  # Paint tab stop marker.
+
+    # Render first-line, left-indent, and right-indent triangles along the ruler band.
+    self._draw_indent_markers(_cairo_context, _band_top, _band_bottom, _printable_start, _printable_end, _active_para)
 
     # Paint the active tab-alignment selector box on the far left of the ruler bar.
-    _btn_x = 4.0
-    _btn_y = _band_top
-    _btn_size = _band_height
+    _btn_x = 4.0  # Left edge of tab-alignment indicator box.
+    _btn_y = _band_top  # Top edge aligned with the ruler scale band.
+    _btn_size = _band_height  # Square box height matching the ruler band.
     _cairo_context.set_source_rgb(0.96, 0.96, 0.96)
     _cairo_context.rectangle(_btn_x, _btn_y, _btn_size, _btn_size)
     _cairo_context.fill()
     _cairo_context.set_source_rgb(0.55, 0.55, 0.55)
     _cairo_context.rectangle(_btn_x + 0.5, _btn_y + 0.5, _btn_size - 1.0, _btn_size - 1.0)
     _cairo_context.stroke()
-    _active_align = getattr(self, "_ruler_tab_align", "left")  # Only left align supported
+    _active_align = getattr(self, "_ruler_tab_align", "left")  # Only left align supported.
     self._draw_tab_glyph(_cairo_context, _btn_x + (_btn_size / 2.0) - 1.0, _btn_y + _btn_size - 5.0, _active_align)
 
     # Draw bottom separator line beneath the ruler bar.
@@ -3347,7 +3435,6 @@ class _document_window(Gtk.Window):
     _cairo_context.move_to(0.0, _bar_height - 0.5)
     _cairo_context.line_to(_bar_width, _bar_height - 0.5)
     _cairo_context.stroke()
-    _result = False
     return _result
 
   def _deserialize_rtf(self, _rtf_text):
@@ -6809,9 +6896,8 @@ class _document_window(Gtk.Window):
         _effective_before_pt = _space_before_pt if _current_page else 0.0  # Suppress space_before at top of page.
         _required_height = _effective_before_pt + _paragraph_height  # Minimum height required on current page.
         if bool(getattr(_para_item, "keep_next", False)) and (_paragraph_index + 1) < _para_count:
-          # Accumulate following chained paragraphs so headings stay attached to body text.
-          _chain_index = _paragraph_index + 1  # Start scanning with immediately following paragraph.
-          _chain_done = False  # Stop once chain ends or reaches full page height.
+          _chain_index = _paragraph_index + 1
+          _chain_done = False
           while _chain_index < _para_count and not _chain_done:
             _next_item, _next_before, _next_height, _, _ = _measured[_chain_index]
             if _chain_index > (_paragraph_index + 1) and bool(getattr(_next_item, "page_break_before", False)):
@@ -6819,24 +6905,24 @@ class _document_window(Gtk.Window):
             else:
               _required_height += _measured[_chain_index - 1][3] + _next_before + _next_height
               if not bool(getattr(_next_item, "keep_next", False)) or _required_height >= _content_height:
-                _chain_done = True  # End keep-next chain when keep_next is cleared or page is full.
+                _chain_done = True
               _chain_index += 1
-          _required_height = min(_required_height, _content_height)  # Clamp chain height to single page height.
+          _required_height = min(_required_height, _content_height)
         if _current_page and (_cursor_vertical + _required_height) > (_margin_top_pt + _content_height):
           _pages.append(_current_page)  # Break page when paragraph or keep-next chain overflows.
           _current_page = []
           _cursor_vertical = _margin_top_pt
           _effective_before_pt = 0.0
-        _cursor_vertical += _effective_before_pt  # Advance past space_before offset.
+        _cursor_vertical += _effective_before_pt
         for _entry_layout, _entry_left in _entries:
-          _current_page.append((_entry_layout, _entry_left, _cursor_vertical))  # Record layout placement on page.
-        _cursor_vertical += _paragraph_height + _space_after_pt  # Advance vertical cursor past paragraph.
+          _current_page.append((_entry_layout, _entry_left, _cursor_vertical))
+        _cursor_vertical += _paragraph_height + _space_after_pt
 
       if _current_page:
-        _pages.append(_current_page)  # Commit trailing page when non-empty.
+        _pages.append(_current_page)
       if not _pages:
-        _pages.append([])  # Ensure at least one blank page is reported to GTK print operation.
-      _print_operation.set_n_pages(len(_pages))  # Inform GTK of total paginated page count.
+        _pages.append([])
+      _print_operation.set_n_pages(len(_pages))
       return _begin_result
 
     def _render_page_to_cairo(_cairo_context, _page_number):
@@ -6845,11 +6931,11 @@ class _document_window(Gtk.Window):
       if 0 <= _page_number < len(_pages):
         _pt_per_px = 72.0 / 96.0  # Convert 96-DPI Pango layout coordinates to 72-DPI print points.
         for _layout, _position_horizontal, _position_vertical in _pages[_page_number]:
-          _cairo_context.save()  # Isolate Cairo transformation matrix per paragraph layout.
-          _cairo_context.move_to(_position_horizontal, _position_vertical)  # Position pen in 72-DPI points.
-          _cairo_context.scale(_pt_per_px, _pt_per_px)  # Scale 96-DPI Pango layout to 72-DPI page units.
-          PangoCairo.update_layout(_cairo_context, _layout)  # Sync layout with target Cairo surface.
-          PangoCairo.show_layout(_cairo_context, _layout)  # Render paragraph text onto Cairo context.
+          _cairo_context.save()
+          _cairo_context.move_to(_position_horizontal, _position_vertical)
+          _cairo_context.scale(_pt_per_px, _pt_per_px)
+          PangoCairo.update_layout(_cairo_context, _layout)
+          PangoCairo.show_layout(_cairo_context, _layout)
           _cairo_context.restore()
       return _render_result
 
@@ -6860,75 +6946,138 @@ class _document_window(Gtk.Window):
       return _draw_result
 
     def _on_preview(_print_operation, _preview_context, _context, _parent_window):
-      #  Display an in-process Cairo preview laid out in 72-DPI points and scaled to 96 DPI.
-      _preview_scale = 96.0 / 72.0  # Scale 72-DPI print points to 96-DPI screen pixels.
+      #  Display built-in Print Preview matching the standard desktop preview toolbar and editor backdrop.
+      _base_scale = 96.0 / 72.0  # Base 100% scale converting 72-DPI points to 96-DPI screen pixels.
       _recording_surface = cairo.RecordingSurface(cairo.CONTENT_COLOR_ALPHA, None)  # Off-screen Cairo surface.
-      _recording_context = cairo.Context(_recording_surface)  # Cairo context for pagination measurement.
-      _font_options = cairo.FontOptions()  # Configure crisp font metrics hinting.
+      _recording_context = cairo.Context(_recording_surface)  # Cairo context used to paginate layouts.
+      _font_options = cairo.FontOptions()  # Configure crisp font metrics hinting matching editor view.
       _font_options.set_hint_metrics(cairo.HINT_METRICS_ON)
       _recording_context.set_font_options(_font_options)
-      _context.set_cairo_context(_recording_context, 72.0, 72.0)
-      _begin_print(_print_operation, _context)  # Paginate document before displaying preview window.
-
-      _preview_state = {"page": 0}  # Track active 0-based preview page index.
-      _preview_closed = [False]  # Guard against duplicate end_preview notifications.
-      _preview_window = Gtk.Window(title="Print Preview - " + NAME)  # Create Print Preview window.
-      _preview_window.set_transient_for(_parent_window if _parent_window is not None else self)
-      _preview_window.set_default_size(840, 820)
-
-      _vertical_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)  # Top-level preview container.
-      _preview_window.add(_vertical_box)
-
-      _navigation_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)  # Navigation bar.
-      _navigation_box.set_margin_top(6)
-      _navigation_box.set_margin_start(6)
-      _navigation_box.set_margin_end(6)
-      _previous_button = Gtk.Button(label="Previous")  # Step to previous page button.
-      _next_button = Gtk.Button(label="Next")  # Step to next page button.
-      _page_label = Gtk.Label()  # Display "Page X of Y" indicator.
-      _close_button = Gtk.Button(label="Close")  # Close Print Preview button.
-      _navigation_box.pack_start(_previous_button, False, False, 0)
-      _navigation_box.pack_start(_next_button, False, False, 0)
-      _navigation_box.pack_start(_page_label, True, True, 0)
-      _navigation_box.pack_end(_close_button, False, False, 0)
-      _vertical_box.pack_start(_navigation_box, False, False, 0)
+      _context.set_cairo_context(_recording_context, 72.0, 72.0)  # Attach 72-DPI Cairo context to print context.
+      _begin_print(_print_operation, _context)  # Paginate document pages before building preview window.
 
       _sheet_width_pt = _chosen_dimensions[0][0] if _chosen_dimensions[0] is not None else float(_context.get_width())
       _sheet_height_pt = _chosen_dimensions[0][1] if _chosen_dimensions[0] is not None else float(_context.get_height())
-      _drawing_area = Gtk.DrawingArea()  # Canvas displaying the previewed sheet.
-      _drawing_area.set_size_request(
-        max(200, int(round(_sheet_width_pt * _preview_scale)) + 40),
-        max(200, int(round(_sheet_height_pt * _preview_scale)) + 40)
-      )
-      _scrolled_window = Gtk.ScrolledWindow()  # Scrollable backdrop around preview sheet.
+      _preview_state = {
+        "page": 0, "zoom": 1.0, "zoom_mode": "100", "syncing_ui": False
+      }  # Track active page, zoom multiplier, highlighted zoom mode ("fit_page", "fit_width", "100", "custom"), and guard.
+      _preview_closed = [False]  # Guard against duplicate end_preview notifications on window close.
+
+      _preview_window = Gtk.Window(title="Print Preview - " + NAME)  # Create Print Preview top-level window.
+      _preview_window.set_transient_for(_parent_window if _parent_window is not None else self)
+      _preview_window.set_default_size(DEFAULT_WIDTH, DEFAULT_HEIGHT)  # Match main window initial dimensions.
+      _preview_window.set_position(Gtk.WindowPosition.CENTER_ON_PARENT)  # Center preview over main window.
+
+      _vertical_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)  # Stack toolbar above scrolled sheet.
+      _preview_window.add(_vertical_box)
+
+      # Build a standard Gtk.Toolbar matching the desktop Print Preview layout (Up, Down, Entry, (X of Y) | Fit/Zoom).
+      _preview_toolbar = Gtk.Toolbar()  # Instantiate preview navigation and zoom toolbar.
+      _preview_toolbar.set_style(Gtk.ToolbarStyle.ICONS)  # Match main window icon-only toolbar style.
+      _icon_theme = Gtk.IconTheme.get_default()  # Query active icon theme for Fit Width icon availability.
+      _fit_width_icon = "zoom-fit-width" if _icon_theme.has_icon("zoom-fit-width") else "zoom-fit-best"
+
+      _prev_btn = Gtk.ToolButton(icon_name="go-up", label="Previous Page")  # Step back one page button.
+      _next_btn = Gtk.ToolButton(icon_name="go-down", label="Next Page")  # Step forward one page button.
+      _fit_page_btn = Gtk.ToggleToolButton()  # Highlightable Fit to Window toggle button.
+      _fit_page_btn.set_icon_name("zoom-fit-best")
+      _fit_page_btn.set_label("Fit to Window")
+      _fit_width_btn = Gtk.ToggleToolButton()  # Highlightable Fit to Width toggle button.
+      _fit_width_btn.set_icon_name(_fit_width_icon)
+      _fit_width_btn.set_label("Fit to Width")
+      _zoom_in_btn = Gtk.ToolButton(icon_name="zoom-in", label="Zoom In")  # Increase zoom button (+).
+      _zoom_out_btn = Gtk.ToolButton(icon_name="zoom-out", label="Zoom Out")  # Decrease zoom button (-).
+      _zoom_100_btn = Gtk.ToggleToolButton()  # Highlightable 100% normal-size toggle button (1).
+      _zoom_100_btn.set_icon_name("zoom-original")
+      _zoom_100_btn.set_label("100%")
+      # _print_btn = Gtk.ToolButton(icon_name="document-print", label="Print")  # Print document button.
+      for _tb_btn, _tb_tip in [
+        (_prev_btn, "Previous Page"), (_next_btn, "Next Page"),
+        (_fit_page_btn, "Fit to Window"), (_fit_width_btn, "Fit to Width"),
+        (_zoom_in_btn, "Zoom In"), (_zoom_out_btn, "Zoom Out"),
+        (_zoom_100_btn, "100%")  # , (_print_btn, "Print")
+      ]:
+        _tb_btn.set_tooltip_text(_tb_tip)  # Attach descriptive hover tooltip to each toolbar button.
+
+      # Direct page number entry box paired with "(X of Y)" label.
+      _page_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+      _page_box.set_margin_start(4)
+      _page_box.set_margin_end(8)
+      _page_entry = Gtk.Entry()  # Editable 1-based page number jump box.
+      _page_entry.set_width_chars(4)
+      _page_entry.set_max_width_chars(5)
+      _page_entry.set_alignment(0.0)
+      _page_entry.set_tooltip_text("Enter page number and press Enter")
+      _page_of_label = Gtk.Label()  # Display "(1 of N)" status text beside the page entry box.
+      _page_box.pack_start(_page_entry, False, False, 0)
+      _page_box.pack_start(_page_of_label, False, False, 0)
+      _page_item = Gtk.ToolItem()  # Wrap page entry and counter label inside a Gtk.ToolItem.
+      _page_item.add(_page_box)
+
+      _group_spacer = Gtk.SeparatorToolItem()  # Visual gap separating page navigation from zoom buttons.
+      _group_spacer.set_draw(False)
+      _group_spacer.set_size_request(18, -1)
+
+      for _item in [
+        _prev_btn, _next_btn, _page_item,
+        _group_spacer,
+        _fit_page_btn, _fit_width_btn, _zoom_in_btn, _zoom_out_btn, _zoom_100_btn
+        # , Gtk.SeparatorToolItem(), _print_btn
+      ]:
+        _preview_toolbar.insert(_item, -1)  # Append each control in exact desktop Print Preview order.
+      _vertical_box.pack_start(_preview_toolbar, False, False, 0)
+
+      _scrolled_window = Gtk.ScrolledWindow()  # Scrollable viewport around the previewed paper sheet.
+      _scrolled_window.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
+      _drawing_area = Gtk.DrawingArea()  # Canvas widget painting the theme backdrop, shadow, and paper sheet.
       _scrolled_window.add(_drawing_area)
       _vertical_box.pack_start(_scrolled_window, True, True, 0)
 
       def _refresh_navigation():
-        #  Update page counter label and Previous/Next button sensitivity.
+        #  Update page entry text, "(X of Y)" label, button highlights/sensitivity, canvas size, and redraw.
         _nav_result = None  # Initialize single-exit return value.
-        _total_pages = max(1, len(_pages))  # Compute total page count.
-        _current_page_index = _preview_state["page"]  # Read active 0-based page index.
-        _page_label.set_text(
-          "Page " + format(_current_page_index + 1, "d") + " of " + format(_total_pages, "d")
-        )
-        _previous_button.set_sensitive(_current_page_index > 0)  # Enable Previous when not on page 1.
-        _next_button.set_sensitive(_current_page_index < _total_pages - 1)  # Enable Next before final page.
-        _drawing_area.queue_draw()  # Redraw preview canvas for active page.
+        _total_pages = max(1, len(_pages))  # Compute total paginated page count.
+        _cur_page = _preview_state["page"]  # Read active 0-based page index.
+        _mode = _preview_state["zoom_mode"]  # Read active zoom mode ("fit_page", "fit_width", "100", or "custom").
+        _scale = _base_scale * _preview_state["zoom"]  # Compute effective screen pixels per 72-DPI point.
+        _preview_state["syncing_ui"] = True  # Guard against recursive entry and toggle signals during sync.
+        _page_entry.set_text(format(_cur_page + 1, "d"))  # Display 1-based active page number in entry box.
+        _fit_page_btn.set_active(_mode == "fit_page")  # Highlight Fit to Window only when active.
+        _fit_width_btn.set_active(_mode == "fit_width")  # Highlight Fit to Width only when active.
+        _zoom_100_btn.set_active(_mode == "100")  # Highlight 100% only when active.
+        _preview_state["syncing_ui"] = False
+        _page_of_label.set_text(
+          "(" + format(_cur_page + 1, "d") + " of " + format(_total_pages, "d") + ")"
+        )  # Display "(X of Y)" counter beside the page entry box.
+        _prev_btn.set_sensitive(_cur_page > 0)  # Enable Previous only when past page 1.
+        _next_btn.set_sensitive(_cur_page < _total_pages - 1)  # Enable Next only before final page.
+        _drawing_area.set_size_request(
+          max(200, int(round(_sheet_width_pt * _scale)) + 40),
+          max(200, int(round(_sheet_height_pt * _scale)) + 40)
+        )  # Resize drawing canvas so scrollbars reflect zoomed paper dimensions plus 20px margins.
+        _drawing_area.queue_draw()  # Request repaint of preview canvas.
         return _nav_result
 
       def _on_draw_preview(_drawing_widget, _cairo_context):
-        #  Paint the centered white sheet backdrop and render the scaled 72-DPI page directly onto Cairo.
-        _alloc = _drawing_widget.get_allocation()  # Query current canvas dimensions.
-        _scaled_width = _sheet_width_pt * _preview_scale  # Compute scaled page width in pixels.
-        _offset_x = max(20.0, (float(_alloc.width) - _scaled_width) / 2.0)  # Center sheet horizontally.
+        #  Paint the centered white paper sheet with drop shadow on the main window's viewport backdrop.
+        _alloc = _drawing_widget.get_allocation()  # Query current canvas dimensions in pixels.
+        _scale = _base_scale * _preview_state["zoom"]  # Compute active scale factor from points to pixels.
+        _scaled_w = _sheet_width_pt * _scale  # Compute zoomed sheet width in screen pixels.
+        _scaled_h = _sheet_height_pt * _scale  # Compute zoomed sheet height in screen pixels.
+        _offset_x = max(20.0, (float(_alloc.width) - _scaled_w) / 2.0)  # Center sheet horizontally on desk.
         _cairo_context.set_font_options(_font_options)
-        _cairo_context.set_source_rgb(0.5, 0.5, 0.5)  # Paint grey desk backdrop.
-        _cairo_context.paint()
+        _backdrop_widget = self._scrolled.get_child() if self._scrolled.get_child() is not None else self._scrolled
+        Gtk.render_background(
+          _backdrop_widget.get_style_context(), _cairo_context,
+          0.0, 0.0, float(_alloc.width), float(_alloc.height)
+        )  # Render the exact same viewport background colour visible around the page in the main window.
+        _cairo_context.set_source_rgba(0.0, 0.0, 0.0, 0.4)  # Paint drop shadow matching .document-page CSS.
+        _cairo_context.rectangle(_offset_x + 3.0, 23.0, _scaled_w, _scaled_h)
+        _cairo_context.fill()
         _cairo_context.save()
-        _cairo_context.translate(_offset_x, 20.0)  # Position top-left corner of sheet on desk.
-        _cairo_context.scale(_preview_scale, _preview_scale)  # Scale 72-DPI points to 96-DPI screen pixels.
-        _cairo_context.set_source_rgb(1.0, 1.0, 1.0)  # Paint white paper sheet background.
+        _cairo_context.translate(_offset_x, 20.0)  # Position sheet top-left corner with 20px top margin.
+        _cairo_context.scale(_scale, _scale)  # Scale 72-DPI page points to zoomed screen pixels.
+        _cairo_context.set_source_rgb(1.0, 1.0, 1.0)  # Fill paper sheet crisp white.
         _cairo_context.rectangle(0.0, 0.0, _sheet_width_pt, _sheet_height_pt)
         _cairo_context.fill()
         _cairo_context.set_source_rgb(0.0, 0.0, 0.0)  # Default ink colour to black.
@@ -6937,31 +7086,102 @@ class _document_window(Gtk.Window):
         _draw_preview_result = True  # Indicate draw event was handled.
         return _draw_preview_result
 
-      def _step_page(_button_widget, _page_delta):
-        #  Move backward or forward by the requested page delta within valid bounds.
+      def _set_page(_target_page):
+        #  Jump to _target_page clamped within valid page bounds.
         _step_result = None  # Initialize single-exit return value.
-        _preview_state["page"] = max(0, min(len(_pages) - 1, _preview_state["page"] + _page_delta))
+        _preview_state["page"] = max(0, min(len(_pages) - 1, int(_target_page)))  # Clamp target page index.
         _refresh_navigation()
         return _step_result
+
+      def _on_page_entry_activate(_entry_widget):
+        #  Parse typed 1-based page number on Enter and jump to that page (or restore current page if invalid).
+        _entry_result = None  # Initialize single-exit return value.
+        if not _preview_state["syncing_ui"]:
+          _raw_text = _entry_widget.get_text().strip()  # Read user-entered page string.
+          if _raw_text.isdigit():
+            _set_page(int(_raw_text) - 1)  # Convert 1-based user input to 0-based page index and clamp.
+          else:
+            _refresh_navigation()  # Restore valid page number display when input is non-numeric.
+        return _entry_result
+
+      def _apply_zoom(_new_zoom, _new_mode):
+        #  Update preview zoom multiplier and active mode highlight ("fit_page", "fit_width", "100", or "custom").
+        _zoom_result = None  # Initialize single-exit return value.
+        _preview_state["zoom"] = max(0.25, min(3.0, float(_new_zoom)))  # Clamp zoom multiplier within safe range.
+        _preview_state["zoom_mode"] = _new_mode  # Update active toggle highlight state.
+        _refresh_navigation()
+        return _zoom_result
+
+      def _compute_fit_zoom(_fit_mode):
+        #  Compute zoom multiplier for "fit_width" or "fit_page" using current _scrolled_window dimensions.
+        _view_w = max(240.0, float(_scrolled_window.get_allocated_width()) - 48.0)  # Available viewport width.
+        _view_h = max(240.0, float(_scrolled_window.get_allocated_height()) - 48.0)  # Available viewport height.
+        _zoom_w = _view_w / (_sheet_width_pt * _base_scale)  # Zoom factor required to fit width.
+        if _fit_mode == "fit_page":
+          _zoom_h = _view_h / (_sheet_height_pt * _base_scale)  # Zoom factor required to fit height.
+          _fit_val = min(_zoom_w, _zoom_h)  # Choose smaller factor so whole page fits inside window.
+        else:
+          _fit_val = _zoom_w  # Fit sheet width to viewport width.
+        return _fit_val
+
+      def _on_mode_toggled(_btn, _target_mode):
+        #  Activate Fit to Window, Fit to Width, or 100% zoom mode and keep its button highlighted.
+        _mode_result = None  # Initialize single-exit return value.
+        if not _preview_state["syncing_ui"]:
+          if _target_mode == "100":
+            _apply_zoom(1.0, "100")  # Set exact 100% scale and highlight 100% toggle.
+          else:
+            _apply_zoom(_compute_fit_zoom(_target_mode), _target_mode)  # Fit page or width and highlight toggle.
+        return _mode_result
+
+      def _on_viewport_resized(_widget, _alloc):
+        #  Recompute zoom automatically on window resize while Fit to Window or Fit to Width is highlighted.
+        _resize_result = None  # Initialize single-exit return value.
+        _mode = _preview_state["zoom_mode"]
+        if _mode in ("fit_page", "fit_width"):
+          _new_fit = max(0.25, min(3.0, _compute_fit_zoom(_mode)))
+          if abs(_new_fit - _preview_state["zoom"]) > 0.002:
+            _preview_state["zoom"] = _new_fit
+            _refresh_navigation()
+        return _resize_result
 
       def _finish_preview(_closing_widget, _close_event=None):
         #  Notify GTK once that the print preview session has ended and close the window.
         if not _preview_closed[0]:
-          _preview_closed[0] = True  # Prevent duplicate end_preview calls.
-          _preview_context.end_preview()  # Signal GTK print operation that preview ended.
-          _preview_window.destroy()  # Close preview window.
-        _finish_result = False  # Allow default GTK window teardown.
+          _preview_closed[0] = True  # Guard against re-entrant destroy signals.
+          _preview_context.end_preview()  # Signal GTK print operation that preview session finished.
+          _preview_window.destroy()  # Destroy Print Preview window.
+        _finish_result = False  # Allow default GTK teardown.
         return _finish_result
 
-      _previous_button.connect("clicked", _step_page, -1)
-      _next_button.connect("clicked", _step_page, 1)
-      _close_button.connect("clicked", _finish_preview)
+      # def _on_preview_print(_btn):
+      #   #  Launch the standard GTK Print dialog directly from Print Preview and close preview when submitted.
+      #   _print_btn_result = None  # Initialize single-exit return value.
+      #   _sub_op = Gtk.PrintOperation()
+      #   _sub_op.set_default_page_setup(_page_setup)
+      #   _sub_op.connect("begin-print", lambda _op, _ctx: _op.set_n_pages(max(1, len(_pages))))
+      #   _sub_op.connect("draw-page", _draw_page)
+      #   _sub_res = _sub_op.run(Gtk.PrintOperationAction.PRINT_DIALOG, _preview_window)
+      #   if _sub_res != Gtk.PrintOperationResult.CANCEL:
+      #     _finish_preview(_preview_window)  # Close preview window once print job is submitted.
+      #   return _print_btn_result
+
+      _prev_btn.connect("clicked", lambda _w: _set_page(_preview_state["page"] - 1))
+      _next_btn.connect("clicked", lambda _w: _set_page(_preview_state["page"] + 1))
+      _page_entry.connect("activate", _on_page_entry_activate)
+      _fit_page_btn.connect("toggled", _on_mode_toggled, "fit_page")
+      _fit_width_btn.connect("toggled", _on_mode_toggled, "fit_width")
+      _zoom_in_btn.connect("clicked", lambda _w: _apply_zoom(_preview_state["zoom"] + 0.15, "custom"))
+      _zoom_out_btn.connect("clicked", lambda _w: _apply_zoom(_preview_state["zoom"] - 0.15, "custom"))
+      _zoom_100_btn.connect("toggled", _on_mode_toggled, "100")
+      # _print_btn.connect("clicked", _on_preview_print)
+      _scrolled_window.connect("size-allocate", _on_viewport_resized)
       _preview_window.connect("delete-event", _finish_preview)
       _drawing_area.connect("draw", _on_draw_preview)
 
       _refresh_navigation()
       _preview_window.show_all()
-      _preview_result = True  # Indicate custom preview window handled preview signal.
+      _preview_result = True  # Indicate custom preview window handled the preview signal.
       return _preview_result
 
     # Connect print lifecycle signals and execute modal print dialog.
@@ -6990,6 +7210,318 @@ class _document_window(Gtk.Window):
       _error_dialog.run()
       _error_dialog.destroy()
     return _result
+
+#   def _on_print(self, _widget):
+#     #  Paginate and print the styled document model with editable embedded page setup.
+#     _result = None  # Initialize single-exit return value.
+#     _operation = Gtk.PrintOperation()
+#     _operation.set_embed_page_setup(True)
+#     _page_setup = Gtk.PageSetup()
+#     _paper_width_pt = float(self._model.paper_width) / 20.0
+#     _paper_height_pt = float(self._model.paper_height) / 20.0
+#     _is_landscape = _paper_width_pt > _paper_height_pt
+#     _base_width_pt = _paper_height_pt if _is_landscape else _paper_width_pt
+#     _base_height_pt = _paper_width_pt if _is_landscape else _paper_height_pt
+#     _paper_size = self._resolve_paper_size(_base_width_pt, _base_height_pt)
+#     _page_setup.set_paper_size(_paper_size)
+#     _page_setup.set_orientation(
+#       Gtk.PageOrientation.LANDSCAPE if _is_landscape else Gtk.PageOrientation.PORTRAIT
+#     )
+#     _page_setup.set_left_margin(0.0, Gtk.Unit.POINTS)
+#     _page_setup.set_right_margin(0.0, Gtk.Unit.POINTS)
+#     _page_setup.set_top_margin(0.0, Gtk.Unit.POINTS)
+#     _page_setup.set_bottom_margin(0.0, Gtk.Unit.POINTS)
+#     _operation.set_default_page_setup(_page_setup)
+#     _pages = []
+#     _chosen_dimensions = [None]
+
+#     def _escape_markup(_text):
+#       #  Strip invalid XML control characters and escape XML entities for Pango markup.
+#       _clean_characters = []
+#       for _character in _text:
+#         _code_point = ord(_character)
+#         if _code_point >= 32 or _character in (u"\t", u"\n"):
+#           _clean_characters.append(_character)
+#       _clean_text = u"".join(_clean_characters)
+#       _escaped_text = (
+#         _clean_text.replace(u"&", u"&amp;")
+#         .replace(u"<", u"&lt;")
+#         .replace(u">", u"&gt;")
+#         .replace(u'"', u"&quot;")
+#         .replace(u"'", u"&apos;")
+#       )
+#       _escaped_result = _escaped_text
+#       return _escaped_result
+
+#     def _build_run_markup(_run, _text, _allow_underline=True):
+#       #  Wrap a text segment in a Pango span tag matching the run's style attributes.
+#       if getattr(_run, "hidden", False):
+#         _markup_result = u""  # Omit hidden text (\v) from printed and previewed pages.
+#       else:
+#         _use_underline = _run.underline and _allow_underline
+#         _script_mode = getattr(_run, "script", "normal")
+#         if _script_mode == "super":
+#           _effective_size = max(1.0, _run.size * 0.68)  # Scale superscript font size to 68%.
+#           _rise_pango = int(round(0.42 * _run.size * Pango.SCALE))  # Raise superscript baseline.
+#         elif _script_mode == "sub":
+#           _effective_size = max(1.0, _run.size * 0.68)  # Scale subscript font size to 68%.
+#           _rise_pango = int(round(-0.22 * _run.size * Pango.SCALE))  # Lower subscript baseline.
+#         else:
+#           _effective_size = _run.size
+#           _rise_pango = 0
+#         _attributes = [
+#           u'font_family="' + _escape_markup(_run.font) + u'"',
+#           u'size="' + format(int(round(_effective_size * Pango.SCALE)), "d") + u'"',
+#           u'rise="' + format(_rise_pango, "d") + u'"',
+#           u'weight="' + (u"bold" if _run.bold else u"normal") + u'"',
+#           u'style="' + (u"italic" if _run.italic else u"normal") + u'"',
+#           u'underline="' + (u"single" if _use_underline else u"none") + u'"',
+#           u'strikethrough="' + (u"true" if getattr(_run, "strike", False) else u"false") + u'"'
+#         ]
+#         if _run.rgba is not None:
+#           _red_hex = format(int(round(_run.rgba[0] * 255)), "02x")
+#           _green_hex = format(int(round(_run.rgba[1] * 255)), "02x")
+#           _blue_hex = format(int(round(_run.rgba[2] * 255)), "02x")
+#           _attributes.append(u'foreground="#' + _red_hex + _green_hex + _blue_hex + u'"')
+#         _markup_result = u"<span " + u" ".join(_attributes) + u">" + _escape_markup(_text) + u"</span>"
+#       return _markup_result
+
+#     def _create_paragraph_entries(_context, _paragraph_index, _content_width):
+#       #  Measure Pango layouts using Gtk.TextView's exact 96-DPI context, marker prefix, and _build_tabs array.
+#       _entry_result = None  # Initialize single-exit return value.
+#       _paragraph_item = self._model.paragraphs[_paragraph_index]  # Fetch target paragraph from document model.
+#       _marker_raw = self._model._format_list_marker(_paragraph_index)  # Build bullet or sequence marker with trailing tab.
+#       _marker_label = _marker_raw.rstrip(u"\t")  # Extract visible bullet or numeral without trailing tab.
+#       _is_list = (_paragraph_item.list_style != "none" and len(_marker_label) > 0)  # True for active list items.
+#       _pixels_per_twip = 96.0 / 1440.0  # Convert twips (1440 per inch) to 96-DPI screen pixels.
+#       _pt_per_px = 72.0 / 96.0  # Scale factor from 96-DPI screen pixels to 72-DPI print points.
+#       _hanging_px = int(round(360.0 * _pixels_per_twip))  # Standard 0.25-inch (24 px) hanging list marker offset.
+
+#       # Compute exact 96-DPI pixel wrap width and margins matching _sync_view_from_model.
+#       _sheet_width_px = max(200, int(round(self._model.paper_width * _pixels_per_twip)))  # Sheet width in pixels.
+#       _left_margin_px = max(0, int(round(self._model.margin_left * _pixels_per_twip)))  # Printable left margin in pixels.
+#       _right_margin_px = max(0, int(round(self._model.margin_right * _pixels_per_twip)))  # Printable right margin in pixels.
+#       _list_left_twips = 720 if _is_list else 0  # Lists reserve 0.5 inches (720 twips) for the marker column.
+#       _base_left_px = int(round((_list_left_twips + _paragraph_item.left_indent) * _pixels_per_twip))  # Body X in px.
+#       _right_indent_px = int(round(max(0, getattr(_paragraph_item, "right_indent", 0)) * _pixels_per_twip))  # Right indent.
+#       _usable_width_px = max(
+#         1, _sheet_width_px - (_left_margin_px + _base_left_px) - (_right_margin_px + _right_indent_px)
+#       )  # Exact wrap width in 96-DPI pixels matching Gtk.TextView.
+
+#       _left_margin_points = float(_left_margin_px) * _pt_per_px  # Printable left margin in 72-DPI points.
+#       _base_left_points = max(0.0, _left_margin_points + (float(_base_left_px) * _pt_per_px))  # Body X in 72-DPI points.
+#       _user_first_px = int(round(float(_paragraph_item.first_indent) * _pixels_per_twip))  # Signed first-line indent.
+#       _line1_indent_px = (-_hanging_px + _user_first_px) if _is_list else _user_first_px  # Match Gtk.TextView indent.
+#       # Build styled marker markup and measure its exact pixel width for _build_tabs when _is_list is True.
+#       _marker_width_px = 0  # Track rendered pixel width of visible bullet or numeral.
+#       _markup_chunks = []  # Collect Pango span markup strings across marker and body runs.
+#       if _is_list:
+#         _explicit_marker = getattr(_paragraph_item, "list_marker_style", None)  # Fetch optional explicit marker style.
+#         if _explicit_marker is not None:
+#           _base_marker_run = _explicit_marker  # Prefer explicit marker formatting stored on the paragraph.
+#         elif _paragraph_item.runs:
+#           _base_marker_run = _paragraph_item.runs[0]  # Fall back to first text run's font and size.
+#         else:
+#           _base_marker_run = self._model._style_at(_paragraph_index, 0)  # Fall back to active style on empty lines.
+#         _marker_run = _base_marker_run._clone(_base_marker_run.text)  # Clone style before clearing text decorations.
+#         _marker_run.underline = False  # Never underline list markers.
+#         _marker_run.strike = False  # Never strike through list markers.
+#         _marker_run.hidden = False  # Keep list markers visible.
+#         _marker_run.script = "normal"  # Keep list markers on normal baseline.
+
+#         _measure_layout = self._textview.create_pango_layout("")  # Measure visible marker width at 96 DPI.
+#         _measure_layout.set_markup(_build_run_markup(_marker_run, _marker_label, False))  # Format marker glyph only.
+#         _, _marker_logical = _measure_layout.get_extents()  # Query logical bounding box in Pango units.
+#         _marker_width_px = int(round(float(_marker_logical.width) / float(Pango.SCALE)))  # Convert width to pixels.
+#         _markup_chunks.append(_build_run_markup(_marker_run, _marker_raw, False))  # Prepend marker + tab to paragraph.
+
+#       # Configure paragraph layout at 96 DPI using the shared _build_tabs method so every stop matches Gtk.TextView.
+#       _layout = self._textview.create_pango_layout("")  # Use editor 96-DPI context so line wraps match 100%.
+#       _layout.set_wrap(Pango.WrapMode.WORD_CHAR)  # Match Gtk.TextView word-then-character wrapping.
+#       _layout.set_width(_usable_width_px * Pango.SCALE)  # Set exact 96-DPI pixel wrap width.
+
+#       _base_pt = max([_run.size for _run in _paragraph_item.runs]) if _paragraph_item.runs else float(self._model.default_size)
+#       _line_mult = max(1.0, float(getattr(_paragraph_item, "line_spacing", 240)) / 240.0)  # Line spacing multiplier.
+#       _extra_leading_px = int(round((_line_mult - 1.0) * _base_pt * (96.0 / 72.0)))  # Extra inter-line pixels.
+#       _layout.set_spacing(max(0, _extra_leading_px) * Pango.SCALE)  # Apply inter-line spacing in Pango units.
+
+#       _alignment_map = {
+#         "left": Pango.Alignment.LEFT,  # Map left justification to Pango.Alignment.LEFT.
+#         "center": Pango.Alignment.CENTER,  # Map center justification to Pango.Alignment.CENTER.
+#         "right": Pango.Alignment.RIGHT,  # Map right justification to Pango.Alignment.RIGHT.
+#         "justify": Pango.Alignment.LEFT  # Use left alignment paired with set_justify(True) for full justification.
+#       }
+#       _layout.set_alignment(_alignment_map.get(_paragraph_item.align, Pango.Alignment.LEFT))  # Set paragraph alignment.
+#       _layout.set_justify(_paragraph_item.align == "justify")  # Enable full justification when requested.
+#       if _line1_indent_px != 0:
+#         _layout.set_indent(_line1_indent_px * Pango.SCALE)  # Apply hanging list or first-line indent in Pango units.
+#       _layout.set_tabs(self._build_tabs(_paragraph_item, _is_list, 96.0, _marker_width_px))  # Reuse shared tab builder.
+
+#       # Append body text runs (or zero-width space on empty non-list lines to preserve line height).
+#       if _paragraph_item.runs:
+#         for _run in _paragraph_item.runs:
+#           if len(_run.text) > 0:
+#             _markup_chunks.append(_build_run_markup(_run, _run.text, True))  # Format non-empty run span.
+#       if not _markup_chunks:
+#         _empty_run = self._model._style_at(_paragraph_index, 0)  # Resolve active style for empty line height.
+#         _markup_chunks.append(_build_run_markup(_empty_run, u"\u200b", False))  # Preserve empty line height.
+#       _layout.set_markup(u"".join(_markup_chunks))  # Set combined Pango markup on paragraph layout.
+
+#       _entries = [(_layout, _base_left_points)]  # Single unified layout per paragraph matching Gtk.TextView.
+#       _entry_result = (_layout, _entries)  # Package body layout and drawing entries tuple.
+#       return _entry_result
+
+#     def _begin_print(_print_operation, _context):
+#       #  Pre-measure every visible paragraph layout and paginate in 72-DPI points honoring \pagebb and \keepn.
+#       _begin_result = None  # Initialize single-exit return value.
+#       del _pages[:]
+#       _active_setup = _context.get_page_setup()
+#       _physical_width_pt = float(_context.get_width())
+#       _physical_height_pt = float(_context.get_height())
+#       if _active_setup is not None:
+#         # Add page setup margins back so _physical_width_pt and _physical_height_pt reflect full sheet size.
+#         _physical_width_pt += (
+#           float(_active_setup.get_left_margin(Gtk.Unit.POINTS))
+#           + float(_active_setup.get_right_margin(Gtk.Unit.POINTS))
+#         )
+#         _physical_height_pt += (
+#           float(_active_setup.get_top_margin(Gtk.Unit.POINTS))
+#           + float(_active_setup.get_bottom_margin(Gtk.Unit.POINTS))
+#         )
+#       _chosen_dimensions[0] = (_physical_width_pt, _physical_height_pt)
+#       _new_width_twips = int(round(_physical_width_pt * 20.0))
+#       _new_height_twips = int(round(_physical_height_pt * 20.0))
+#       if _new_width_twips != self._model.paper_width or _new_height_twips != self._model.paper_height:
+#         # Sync updated paper dimensions from Print Setup back into the document model.
+#         _sel_start, _sel_end = self._get_model_selection()
+#         self._model._push_undo(_sel_start)
+#         self._model.paper_width = _new_width_twips
+#         self._model.paper_height = _new_height_twips
+#         self._model.modified = True
+#         self._sync_view_from_model(_sel_start, _sel_end)
+
+#       _margin_left_pt = float(self._model.margin_left) / 20.0
+#       _margin_right_pt = float(self._model.margin_right) / 20.0
+#       _margin_top_pt = float(self._model.margin_top) / 20.0
+#       _margin_bottom_pt = float(self._model.margin_bottom) / 20.0
+#       _content_width = max(1.0, _physical_width_pt - _margin_left_pt - _margin_right_pt)
+#       _content_height = max(1.0, _physical_height_pt - _margin_top_pt - _margin_bottom_pt)
+
+#       # Measure each visible paragraph's 96-DPI Pango layout and omit fully hidden paragraphs.
+#       _pt_per_px = 72.0 / 96.0
+#       _measured = []
+#       for _paragraph_index in range(len(self._model.paragraphs)):
+#         _para_item = self._model.paragraphs[_paragraph_index]
+#         _all_runs_hidden = (
+#           len(_para_item.runs) > 0
+#           and all(getattr(_run, "hidden", False) for _run in _para_item.runs)
+#         )  # Skip paragraphs whose text runs are 100% hidden (\v).
+#         if not _all_runs_hidden:
+#           _space_before_pt = max(0.0, float(getattr(_para_item, "space_before", 0)) / 20.0)
+#           _space_after_pt = max(0.0, float(getattr(_para_item, "space_after", 0)) / 20.0)
+#           _body_layout, _entries = _create_paragraph_entries(_context, _paragraph_index, _content_width)
+#           _, _logical_rectangle = _body_layout.get_extents()
+#           _paragraph_height = (float(_logical_rectangle.height) / float(Pango.SCALE)) * _pt_per_px
+#           _measured.append((_para_item, _space_before_pt, _paragraph_height, _space_after_pt, _entries))
+
+#       # Flow measured paragraphs across pages while keeping \keepn chains together.
+#       _current_page = []
+#       _cursor_vertical = _margin_top_pt
+#       _para_count = len(_measured)
+#       for _paragraph_index in range(_para_count):
+#         _para_item, _space_before_pt, _paragraph_height, _space_after_pt, _entries = _measured[_paragraph_index]
+#         if _current_page and bool(getattr(_para_item, "page_break_before", False)):
+#           _pages.append(_current_page)  # Start a fresh page when \pagebb is set on the paragraph.
+#           _current_page = []
+#           _cursor_vertical = _margin_top_pt
+#         _effective_before_pt = _space_before_pt if _current_page else 0.0  # Suppress space_before at top of page.
+#         _required_height = _effective_before_pt + _paragraph_height
+#         if bool(getattr(_para_item, "keep_next", False)) and (_paragraph_index + 1) < _para_count:
+#           # Accumulate following chained paragraphs so headings stay attached to body text.
+#           _chain_index = _paragraph_index + 1
+#           _chain_done = False
+#           while _chain_index < _para_count and not _chain_done:
+#             _next_item, _next_before, _next_height, _, _ = _measured[_chain_index]
+#             if _chain_index > (_paragraph_index + 1) and bool(getattr(_next_item, "page_break_before", False)):
+#               _chain_done = True  # Stop chain before a subsequent explicit page break.
+#             else:
+#               _required_height += _measured[_chain_index - 1][3] + _next_before + _next_height
+#               if not bool(getattr(_next_item, "keep_next", False)) or _required_height >= _content_height:
+#                 _chain_done = True
+#               _chain_index += 1
+#           _required_height = min(_required_height, _content_height)
+#         if _current_page and (_cursor_vertical + _required_height) > (_margin_top_pt + _content_height):
+#           _pages.append(_current_page)  # Break page when the paragraph or keep-next chain overflows.
+#           _current_page = []
+#           _cursor_vertical = _margin_top_pt
+#           _effective_before_pt = 0.0
+#         _cursor_vertical += _effective_before_pt
+#         for _entry_layout, _entry_left in _entries:
+#           _current_page.append((_entry_layout, _entry_left, _cursor_vertical))
+#         _cursor_vertical += _paragraph_height + _space_after_pt
+
+#       if _current_page:
+#         _pages.append(_current_page)
+#       if not _pages:
+#         _pages.append([])
+#       _print_operation.set_n_pages(len(_pages))
+#       return _begin_result
+
+#     def _draw_page(_print_operation, _context, _page_number):
+#       #  Render the requested print or native preview page onto Gtk.PrintContext's Cairo context.
+#       _draw_result = None  # Initialize single-exit return value.
+#       if 0 <= _page_number < len(_pages):
+#         _cairo_context = _context.get_cairo_context()
+#         _pt_per_px = 72.0 / 96.0  # Convert 96-DPI Pango layout coordinates to 72-DPI print points.
+#         for _layout, _position_horizontal, _position_vertical in _pages[_page_number]:
+#           _cairo_context.save()
+#           _cairo_context.move_to(_position_horizontal, _position_vertical)
+#           _cairo_context.scale(_pt_per_px, _pt_per_px)
+#           PangoCairo.update_layout(_cairo_context, _layout)
+#           PangoCairo.show_layout(_cairo_context, _layout)
+#           _cairo_context.restore()
+#       return _draw_result
+
+#     # Prefer the desktop's external PDF previewer (Atril/Evince) when installed, falling back to built-in preview.
+#     _gtk_settings = Gtk.Settings.get_default()
+#     _preview_cmd = _gtk_settings.get_property("gtk-print-preview-command") if _gtk_settings is not None else ""
+#     _cmd_binary = _preview_cmd.split()[0] if _preview_cmd and _preview_cmd.strip() else ""
+#     _has_external_preview = bool(_cmd_binary and GLib.find_program_in_path(_cmd_binary) is not None)
+#     if not _has_external_preview and _gtk_settings is not None:
+#       for _candidate in ("evince", "atril"):
+#         if GLib.find_program_in_path(_candidate) is not None:
+#           _gtk_settings.set_property(
+#             "gtk-print-preview-command", _candidate + " --unlink-tempfile --preview --print-settings %s %f"
+#           )
+#           _has_external_preview = True
+
+#     _operation.connect("begin-print", _begin_print)
+#     _operation.connect("draw-page", _draw_page)
+#     if not _has_external_preview:
+#       _operation.connect("preview", _on_preview)  # Fall back to self-contained Cairo previewer.
+
+#     _print_result = _operation.run(Gtk.PrintOperationAction.PRINT_DIALOG, self)
+#     if _chosen_dimensions[0] is not None and _print_result != Gtk.PrintOperationResult.CANCEL:
+#       _new_width_twips = int(round(_chosen_dimensions[0][0] * 20.0))
+#       _new_height_twips = int(round(_chosen_dimensions[0][1] * 20.0))
+#       if _new_width_twips != self._model.paper_width or _new_height_twips != self._model.paper_height:
+#         _sel_start, _sel_end = self._get_model_selection()
+#         self._model._push_undo(_sel_start)
+#         self._model.paper_width = _new_width_twips
+#         self._model.paper_height = _new_height_twips
+#         self._model.modified = True
+#         self._sync_view_from_model(_sel_start, _sel_end)
+#     if _print_result == Gtk.PrintOperationResult.ERROR:
+#       _print_error = _operation.get_error()
+#       _error_message = _print_error.message if _print_error is not None else "Unknown print error."
+#       _error_dialog = Gtk.MessageDialog(
+#         transient_for=self, modal=True, message_type=Gtk.MessageType.ERROR,
+#         buttons=Gtk.ButtonsType.OK, text="Print Error"
+#       )
+#       _error_dialog.format_secondary_text(_error_message)
+#       _error_dialog.run()
+#       _error_dialog.destroy()
+#     return _result
 
   def _update_title(self):
     # Show the base filename (or Untitled) and an asterisk when unsaved changes exist.
@@ -7036,154 +7568,220 @@ class _document_window(Gtk.Window):
     return _result
 
   def _on_ruler_motion(self, _widget, _event):
-    # Update live tab-stop position or tear-off removal state while dragging along the ruler.
-    _result = False
-    _drag_state = getattr(self, "_ruler_drag", None)
+    #  Update live indent marker or tab-stop preview position while dragging along the ruler bar.
+    _result = False  # Initialize single-exit return value.
+    _drag_state = getattr(self, "_ruler_drag", None)  # Inspect active ruler drag state.
     if _drag_state is not None:
-      _alloc = _widget.get_allocation()
+      _alloc = _widget.get_allocation()  # Query ruler widget dimensions.
       _sheet_left, _sheet_width, _printable_start, _printable_end, _active_para = self._ruler_geometry(_widget)
-      _snap = not bool(_event.state & Gdk.ModifierType.MOD1_MASK)
-      _drag_state["pos_twips"] = self._ruler_pixels_to_twips(_event.x, _printable_start, _snap)
-      _drag_state["torn_off"] = (_event.y < -6.0 or _event.y > float(_alloc.height) + 6.0)
+      _snap = not bool(_event.state & Gdk.ModifierType.MOD1_MASK)  # Snap to 1/8-inch grid unless Alt is held.
+      if _drag_state.get("kind") == "indent":
+        _twips_per_px = 1440.0 / 96.0  # Convert screen pixels back to twips at 96 DPI.
+        _printable_twips = int(max(720, self._model.paper_width - self._model.margin_left - self._model.margin_right))
+        _is_list = (_active_para.list_style != "none")  # Check whether active paragraph is a list item.
+        _marker_kind = _drag_state.get("marker", "")  # Identify which indent marker is being dragged.
+        if _marker_kind in ("left", "hanging"):
+          _raw_from_margin = int(round((float(_event.x) - float(_printable_start)) * _twips_per_px))
+          if _snap:
+            _raw_from_margin = int(round(float(_raw_from_margin) / 180.0)) * 180
+          _new_left = (_raw_from_margin - 720) if _is_list else _raw_from_margin
+          _min_left = -720 if _is_list else 0  # Clamp bottom-left marker at 0 (printable left margin).
+          _max_left = max(_min_left, _printable_twips - int(_drag_state["right_twips"]) - 720)
+          _clamped_left = max(_min_left, min(_max_left, _new_left))
+          _drag_state["left_twips"] = _clamped_left
+          if _marker_kind == "hanging":
+            # Keep the top first-line marker stationary while moving the body left indent.
+            _orig_left = int(_drag_state["orig_left_twips"])
+            _orig_first = int(_drag_state["orig_first_twips"])
+            _drag_state["first_twips"] = _orig_first - (_clamped_left - _orig_left)
+          else:
+            _drag_state["first_twips"] = int(_drag_state["orig_first_twips"])
+        elif _marker_kind == "first":
+          _raw_from_margin = int(round((float(_event.x) - float(_printable_start)) * _twips_per_px))
+          if _snap:
+            _raw_from_margin = int(round(float(_raw_from_margin) / 180.0)) * 180
+          _left_now = int(_drag_state["left_twips"])
+          _new_first = (_raw_from_margin - 360 - _left_now) if _is_list else (_raw_from_margin - _left_now)
+          _min_sheet = -int(self._model.margin_left)  # Allow negative hanging indent back to paper sheet edge.
+          _min_first = (_min_sheet - 360 - _left_now) if _is_list else (_min_sheet - _left_now)
+          _max_first = max(_min_first, _printable_twips - _left_now - int(_drag_state["right_twips"]) - 360)
+          _drag_state["first_twips"] = max(_min_first, min(_max_first, _new_first))
+        elif _marker_kind == "right":
+          _raw_from_right = int(round((float(_printable_end) - float(_event.x)) * _twips_per_px))
+          if _snap:
+            _raw_from_right = int(round(float(_raw_from_right) / 180.0)) * 180
+          _left_col = (720 + int(_drag_state["left_twips"])) if _is_list else int(_drag_state["left_twips"])
+          _max_right = max(0, _printable_twips - _left_col - 720)  # Leave at least 0.5 in body width.
+          _drag_state["right_twips"] = max(0, min(_max_right, _raw_from_right))
+      else:
+        _drag_state["pos_twips"] = self._ruler_pixels_to_twips(_event.x, _printable_start, _snap)
+        _drag_state["torn_off"] = (_event.y < -6.0 or _event.y > float(_alloc.height) + 6.0)
       _widget.queue_draw()
       _result = True
     return _result
 
-#   def _on_ruler_press(self, _widget, _event):
-#     # Handle clicks on the ruler tab-alignment selector button or tab-stop track.
-#     _result = False
-#     _alloc = _widget.get_allocation()
-#     _sheet_left, _sheet_width, _printable_start, _printable_end, _active_para = self._ruler_geometry(_widget)
-#     _modes = ["left", "center", "right", "decimal"]
-
-#     if _event.button == 1 and _event.x <= float(_alloc.height):
-#       # Cycle active tab-alignment mode when clicking the far-left selector box.
-#       _cur_mode = getattr(self, "_ruler_tab_align", "left")
-#       _next_mode = _modes[(_modes.index(_cur_mode) + 1) % len(_modes)] if _cur_mode in _modes else "left"
-#       self._ruler_tab_align = _next_mode
-#       _widget.queue_draw()
-#       _result = True
-#     else:
-#       _pixels_per_twip = 96.0 / 1440.0
-#       _stops = list(getattr(_active_para, "tab_stops", []))
-#       _hit_index = -1
-#       _best_dist = 7.0
-#       for _idx, (_stop_twips, _stop_align) in enumerate(_stops):
-#         _stop_x = _printable_start + (float(_stop_twips) * _pixels_per_twip)
-#         _dist = abs(float(_event.x) - _stop_x)
-#         if _dist <= _best_dist:
-#           _best_dist = _dist
-#           _hit_index = _idx
-
-#       if _event.button == 3 and _hit_index >= 0:
-#         # Cycle alignment mode immediately when right-clicking an existing tab stop.
-#         _start_pos, _end_pos = self._get_model_selection()
-#         self._model._push_undo(_start_pos)
-#         _pos_twips, _old_align = _stops[_hit_index]
-#         _new_align = _modes[(_modes.index(_old_align) + 1) % len(_modes)] if _old_align in _modes else "left"
-#         _stops[_hit_index] = (_pos_twips, _new_align)
-#         self._model._apply_paragraph_style(_start_pos[0], _end_pos[0], _tab_stops=_stops)
-#         self._sync_view_from_model(_start_pos, _end_pos)
-#         _result = True
-#       elif _event.button == 1 and _sheet_left <= _event.x <= (_sheet_left + _sheet_width):
-#         # Begin dragging an existing tab stop or placing a new one on the ruler track.
-#         _snap = not bool(_event.state & Gdk.ModifierType.MOD1_MASK)
-#         if _hit_index >= 0:
-#           _pos_twips, _align = _stops[_hit_index]
-#           self._ruler_drag = {
-#             "index": _hit_index,
-#             "pos_twips": _pos_twips,
-#             "align": _align,
-#             "torn_off": False
-#           }
-#         else:
-#           _new_twips = self._ruler_pixels_to_twips(_event.x, _printable_start, _snap)
-#           _active_mode = getattr(self, "_ruler_tab_align", "left")
-#           self._ruler_drag = {
-#             "index": -1,
-#             "pos_twips": _new_twips,
-#             "align": _active_mode,
-#             "torn_off": False
-#           }
-#         _widget.queue_draw()
-#         _result = True
-#     return _result
-
   def _on_ruler_press(self, _widget, _event):
-    #  Handle left-clicks to place or drag Left tab stops and double-clicks to open the Tabs dialog.
-    _result = False
+    #  Handle left-clicks to drag indent markers or place/drag Left tab stops and double-clicks for dialogs.
+    _result = False  # Initialize single-exit return value.
     if _event.button == 1:  # Left mouse button only.
-      _sheet_left, _sheet_width, _printable_start, _printable_end, _active_para = self._ruler_geometry(_widget)  # Get ruler geometry.
-      if _sheet_left <= _event.x <= (_sheet_left + _sheet_width):  # Click is within the page width.
-        if _event.type == Gdk.EventType._2BUTTON_PRESS:  # Double click.
-          self._ruler_drag = None  # We are not dragging a tab.
-          _widget.queue_draw()  # Redraw the ruler.
-          self._on_tabs_dialog(None)  # Display tabs dialog.
+      _alloc = _widget.get_allocation()  # Query current ruler widget height for top/bottom hit zones.
+      _sheet_left, _sheet_width, _printable_start, _printable_end, _active_para = self._ruler_geometry(_widget)
+      _pixels_per_twip = 96.0 / 1440.0  # Screen conversion factor at 96 DPI.
+      _is_list = (_active_para.list_style != "none")  # True when active paragraph uses list markers.
+      _left_twips = int(getattr(_active_para, "left_indent", 0))  # Read active left indent in twips.
+      _first_twips = int(getattr(_active_para, "first_indent", 0))  # Read active first-line indent in twips.
+      _right_twips = int(getattr(_active_para, "right_indent", 0))  # Read active right indent in twips.
+
+      if _is_list:
+        _body_x = _printable_start + (float(720 + _left_twips) * _pixels_per_twip)  # List body X position.
+        _first_x = _printable_start + (float(360 + _left_twips + _first_twips) * _pixels_per_twip)  # Marker X.
+      else:
+        _body_x = _printable_start + (float(_left_twips) * _pixels_per_twip)  # Normal left indent X.
+        _first_x = _printable_start + (float(_left_twips + _first_twips) * _pixels_per_twip)  # First-line X.
+      _right_x = _printable_end - (float(_right_twips) * _pixels_per_twip)  # Right indent X position.
+
+      _band_top = 4.0  # Top Y coordinate of ruler scale band.
+      _band_bottom = _band_top + max(12.0, float(_alloc.height) - 8.0)  # Bottom Y coordinate of ruler band.
+      _bot_y = round(_band_bottom) + 1.5  # Bottom edge of lower indent markers.
+      _mid_y = float(_alloc.height) / 2.0  # Split ruler vertically between top first-line and bottom markers.
+      _hit_indent = None  # Store "first", "hanging", "left", or "right" if an indent marker was clicked.
+      if _event.y <= _mid_y and abs(float(_event.x) - _first_x) <= 7.0:
+        _hit_indent = "first"  # Top downward pentagon controls first-line indentation.
+      elif _event.y > _mid_y:
+        _dist_left = abs(float(_event.x) - _body_x)
+        _dist_right = abs(float(_event.x) - _right_x)
+        if _dist_left <= 7.0 and _dist_left <= _dist_right:
+          if float(_event.y) >= (_bot_y - 4.0):
+            _hit_indent = "left"  # Bottom rectangular block moves left_indent + first_indent together.
+          else:
+            _hit_indent = "hanging"  # Middle upward pentagon moves body left_indent while keeping first line fixed.
+        elif _dist_right <= 7.0:
+          _hit_indent = "right"  # Bottom-right pentagon controls right indentation.
+
+      if _hit_indent is not None:
+        if _event.type == Gdk.EventType._2BUTTON_PRESS:
+          self._ruler_drag = None  # Cancel drag preview before opening Paragraph dialog.
+          _widget.queue_draw()
+          self._on_paragraph_dialog(None)  # Open Paragraph dialog on double-click of an indent marker.
+        elif _event.type == Gdk.EventType.BUTTON_PRESS:
+          self._ruler_drag = {
+            "kind": "indent",
+            "marker": _hit_indent,
+            "left_twips": _left_twips,
+            "first_twips": _first_twips,
+            "orig_left_twips": _left_twips,
+            "orig_first_twips": _first_twips,
+            "right_twips": _right_twips
+          }  # Begin live indent marker drag preview.
+          _widget.queue_draw()
+        _result = True
+      elif _sheet_left <= _event.x <= (_sheet_left + _sheet_width):
+        if _event.type == Gdk.EventType._2BUTTON_PRESS:
+          self._ruler_drag = None  # Cancel drag preview before opening Tabs dialog.
+          _widget.queue_draw()
+          self._on_tabs_dialog(None)  # Display Tabs dialog on double-click of ruler track.
           _result = True
-        elif _event.type == Gdk.EventType.BUTTON_PRESS:  # Single click.
-          _pixels_per_twip = 96.0 / 1440.0  # Screen conversion factor at 96 DPI.
+        elif _event.type == Gdk.EventType.BUTTON_PRESS:
           _stops = list(getattr(_active_para, "tab_stops", []))  # Copy active paragraph tab stops.
           _hit_index = -1  # Index of clicked tab stop, or -1 if none.
           _best_dist = 7.0  # Maximum hit radius in pixels.
           _index = 0
           while _index < len(_stops):
             _stop_twips, _stop_align = _stops[_index]
-            _stop_x = _printable_start + (float(_stop_twips) * _pixels_per_twip)  # Convert stop position to pixels.
+            _stop_x = _printable_start + (float(_stop_twips) * _pixels_per_twip)  # Stop position in pixels.
             _dist = abs(float(_event.x) - _stop_x)  # Distance from click to tab marker.
             if _dist <= _best_dist:
               _best_dist = _dist  # Record closest matching tab stop.
               _hit_index = _index
             _index += 1
 
-          _snap = not bool(_event.state & Gdk.ModifierType.MOD1_MASK)  # Snap to 1/8-inch grid unless Alt is held.
-          if _hit_index >= 0:  # Existing tab stop clicked.
+          _snap = not bool(_event.state & Gdk.ModifierType.MOD1_MASK)  # Snap to 1/8-inch grid unless Alt held.
+          if _hit_index >= 0:
             _pos_twips, _align = _stops[_hit_index]
             self._ruler_drag = {
+              "kind": "tab",
               "index": _hit_index,
               "pos_twips": _pos_twips,
               "align": "left",
               "torn_off": False
             }  # Drag existing Left tab stop.
-          else:  # Empty ruler track clicked.
+          else:
             _new_twips = self._ruler_pixels_to_twips(_event.x, _printable_start, _snap)  # Convert click X to twips.
             self._ruler_drag = {
+              "kind": "tab",
               "index": -1,
               "pos_twips": _new_twips,
               "align": "left",
               "torn_off": False
             }  # Place and drag new Left tab stop.
-          _widget.queue_draw()  # Redraw the ruler.
+          _widget.queue_draw()
           _result = True
     return _result
 
   def _on_ruler_release(self, _widget, _event):
-    # Commit the placed, moved, or torn-off tab stop to all selected paragraphs on mouse release.
-    _result = False
-    _drag_state = getattr(self, "_ruler_drag", None)
+    #  Commit the dragged indent marker or placed/moved/torn-off tab stop to selected paragraphs on release.
+    _result = False  # Initialize single-exit return value.
+    _drag_state = getattr(self, "_ruler_drag", None)  # Inspect active ruler drag state.
     if _drag_state is not None and _event.button == 1:
-      self._ruler_drag = None
-      _start_pos, _end_pos = self._get_model_selection()
-      _para_idx = max(0, min(_start_pos[0], len(self._model.paragraphs) - 1))
-      _stops = list(getattr(self._model.paragraphs[_para_idx], "tab_stops", []))
-      _orig_idx = _drag_state.get("index", -1)
-      if 0 <= _orig_idx < len(_stops):
-        _stops.pop(_orig_idx)
-      if not _drag_state.get("torn_off", False):
-        _new_pos = _drag_state["pos_twips"]
-        _stops = [(_p, _a) for (_p, _a) in _stops if _p != _new_pos]
-        _stops.append((_new_pos, _drag_state["align"]))
-      self._model._push_undo(_start_pos)
-      self._model._apply_paragraph_style(_start_pos[0], _end_pos[0], _tab_stops=_stops)
-      self._sync_view_from_model(_start_pos, _end_pos)
+      self._ruler_drag = None  # Clear active drag state on button release.
+      _start_pos, _end_pos = self._get_model_selection()  # Fetch active paragraph selection bounds.
+      _first_para = min(_start_pos[0], _end_pos[0])  # First selected paragraph index.
+      _last_para = max(_start_pos[0], _end_pos[0])  # Last selected paragraph index.
+      if _drag_state.get("kind") == "indent":
+        _marker_kind = _drag_state.get("marker", "")  # Identify dragged indent marker.
+        _new_left = int(_drag_state["left_twips"])
+        _new_first = int(_drag_state["first_twips"])
+        _new_right = int(_drag_state["right_twips"])
+        _changed = False  # Track whether any selected paragraph indentation actually changed.
+        _para_idx = _first_para
+        while _para_idx <= _last_para:
+          _para = self._model.paragraphs[_para_idx]
+          if _marker_kind in ("left", "hanging") and (_para.left_indent != _new_left or _para.first_indent != _new_first):
+            if not _changed:
+              self._model._push_undo(_start_pos)  # Snapshot document before modifying indentation.
+              _changed = True
+            _min_left = -720 if _para.list_style != "none" else 0
+            _para.left_indent = max(_min_left, _new_left)  # Update left indent in twips.
+            _para.first_indent = _new_first  # Update first_indent (unchanged for left, counter-adjusted for hanging).
+          elif _marker_kind == "first" and _para.first_indent != _new_first:
+            if not _changed:
+              self._model._push_undo(_start_pos)
+              _changed = True
+            _para.first_indent = _new_first  # Update first-line indent offset independently.
+          elif _marker_kind == "right" and getattr(_para, "right_indent", 0) != _new_right:
+            if not _changed:
+              self._model._push_undo(_start_pos)
+              _changed = True
+            _para.right_indent = max(0, _new_right)  # Update right indent in twips.
+          _para_idx += 1
+        if _changed:
+          self._model.modified = True
+          self._sync_view_from_model(_start_pos, _end_pos)
+        else:
+          _widget.queue_draw()
+      else:
+        _para_idx = max(0, min(_start_pos[0], len(self._model.paragraphs) - 1))
+        _stops = list(getattr(self._model.paragraphs[_para_idx], "tab_stops", []))
+        _orig_idx = _drag_state.get("index", -1)
+        if 0 <= _orig_idx < len(_stops):
+          _stops.pop(_orig_idx)
+        if not _drag_state.get("torn_off", False):
+          _new_pos = _drag_state["pos_twips"]
+          _stops = [(_p, _a) for (_p, _a) in _stops if _p != _new_pos]
+          _stops.append((_new_pos, _drag_state["align"]))
+        self._model._push_undo(_start_pos)
+        self._model._apply_paragraph_style(_start_pos[0], _end_pos[0], _tab_stops=_stops)
+        self._sync_view_from_model(_start_pos, _end_pos)
       _result = True
     return _result
 
   def _on_save(self, _widget):
     # Save directly to _current_file if known, otherwise fall back to Save As.
     if self._current_file:
-      self._save_to_path(self._current_file)
+      _result = self._save_to_path(self._current_file)
     else:
-      self._on_save_as(_widget)
+      _result = self._on_save_as(_widget)
+    return _result
 
   def _on_save_as(self, _widget):
     # Prompt for a destination path, selecting Rich Text for new/.rtf files or All Files otherwise.
@@ -7456,7 +8054,8 @@ class _document_window(Gtk.Window):
             _b_m = re.search(r"\\b(?![0a-zA-Z\d])", _lvl_scope)
             _i_m = re.search(r"\\i(?![0a-zA-Z\d])", _lvl_scope)
             _cf_m = re.search(r"\\cf(\d+)", _lvl_scope)
-            if (_f_m or _fs_m or _b_m or _i_m or _cf_m) and _style_code != "bullet":
+            _has_nondefault_font = (_f_m is not None and int(_f_m.group(1)) != 0)
+            if (_has_nondefault_font or _fs_m or _b_m or _i_m or _cf_m) and _style_code != "bullet":
               _f_name = _font_map.get(int(_f_m.group(1)), self._model.default_font) if _f_m else self._model.default_font
               _f_size = max(1.0, int(_fs_m.group(1)) / 2.0) if _fs_m else self._model.default_size
               _rgba = _color_map.get(int(_cf_m.group(1)), None) if _cf_m else None

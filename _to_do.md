@@ -234,24 +234,21 @@ Shall we start with the next steps on the to do list (or let me know if you spot
   * [X] RTF Importer (`_parse_rtf_list_tables`, `_deserialize_rtf`, `_apply_rtf_word`), added `_parse_rtf_list_tables` and `\lsN` support in `_apply_rtf_word` so `.rtf` files saved by **LibreOffice Writer** and **AbiWord** import list types, start numbers, marker styles, and hanging indentation cleanly. Added `\lndscpsxn` handling on import and automatic `\lndscpsxn` emission on export when `paper_width > paper_height`.
   * [X] RTF Header & Stylesheet Standards Compliance (`_build_rtf_stylesheet`, `_serialize_rtf`), added `\ansicpg1252` to the RTF file header.Added topological `based_on` sorting in `_build_rtf_stylesheet` so parent styles (`\sbasedonN`) are always emitted ahead of derived child styles.
 
-## To Do
-
 * **Ruler:**
-  * **Interactive Indent Markers on Horizontal Ruler**: Add draggable first-line, hanging, and left/right indent triangles to `_ruler_bar`.
+  * [X] **Interactive Indent Markers on Horizontal Ruler**: Add draggable first-line, hanging, and left/right indent triangles to `_ruler_bar`.
 
-* **Print Preview & Print Pagination (`_on_print`):**
-  * [ ] Render preview pages directly onto `_on_draw_preview`'s `cairo.Context` (avoiding `_context.set_cairo_context(...)` on `Gtk.PrintContext`) and center the sheet horizontally in the preview window.
-  * [ ] Honour `page_break_before` (`\pagebb`), `keep_next` (`\keepn`), `right_indent` (`\riN`), and zero-width space empty-line height during 72-DPI print pagination.
-  * [ ] **Explicit Manual Page Breaks (`\page`)**: Support inserting and rendering hard page breaks (`Ctrl+Enter` / `Insert -> Page Break`) in the editor view, RTF round-trip, and 72-DPI Print/Preview.
+
+## To Do
 
 * **Headers, footers, and explicit `\page` breaks:**
   * [ ] Parse, serialize, and paginate RTF headers, footers, and hard page breaks across editor view and print/preview output.
+  * [ ] **Explicit Manual Page Breaks (`\page`)**: Support inserting and rendering hard page breaks (`Ctrl+Enter` / `Insert -> Page Break`) in the editor view, RTF round-trip, and 72-DPI Print/Preview.
 
 * **Nested Tables:**
   * [ ] Parse, serialize, and display nested tables with and without borders
-  * [ ] Cell formatting (shading and borders).
+  * [ ] Cell formatting shading and borders.
 
-* ** Text Highlighting:**
+* **Text Highlighting:**
   * [ ] Add bg_rgba attribute to _text_run (__init__, _clone, _same_style, _style_tuple) and update _document_model (_style_at, _apply_char_style, _insert_text) so highlight colours are sampled, applied, and preserved across typing and internal copy/paste.
   * [ ] Convert self._button_highlight to a Gtk.MenuToolButton split dropdown (one-click quick-apply active highlight colour, preset colour swatch menu, **None / Clear Highlight**, and **Custom Colour...** opening Gtk.ColorChooserDialog with a **Clear Highlight** button) and apply Pango background_rgba tags in _sync_view_from_model (keeping list markers unhighlighted).
   * [ ] Support \highlightN / \cbN (and \highlight0 / \cb0 / \plain resets) in \colortbl during RTF serialization and deserialization.
@@ -261,16 +258,37 @@ Shall we start with the next steps on the to do list (or let me know if you spot
   * [ ] Copy/paste image?
   * [ ] Add a new menu `Insert -> Image`
   * [ ] PNG
-  * [ ] BMP
-  * [ ] SVG
-  * [ ] JPG (maybe) what
-
-* **Caja & File Manager Integration (`.desktop` + MIME):**
-  * [ ] Drop a `py-pad.desktop` file into `~/.local/share/applications/` with `MimeType=application/rtf;text/rtf;` so Caja and Raspberry Pi OS's file manager associate `.rtf` files with `py-pad` for double-click opening.
-
+  * [ ] JPG
+  * [ ] BMP + DIB
 
 
 # Stretch Goals
+
+
+## Save preferences
+
+### Phase 1. Storage & Menu Entry
+* **Config File:** Store user settings in .INI file under `GLib.get_user_config_dir()` (`~/.config/wordpad/wordpad.ini`), loaded on startup with safe defaults and saved automatically when clicking **OK** in Preferences.
+* **Menu Entry:** Add a separator + **`_Preferences...`** (`Ctrl+,`) at the bottom of the **`Edit`** menu (`_create_menubar`).
+### Phase 2. Tabbed Preferences Dialog (`_on_preferences_dialog`)
+* **Tab 1 — General & Spellcheck:**
+  * Default font family & size for new documents.
+  * Default page size (A4 / Letter / etc.) and default margins.
+  * Enable spellcheck on startup (`True`/`False`) and default spellcheck dictionary (`en_GB`, `en_US`, etc.).
+* **Tab 2 — Paragraph Styles:**
+  * Select any style (`Normal`, `Heading 1–4`, `Quote`, `Code Block`) and customize its **Font**, **Size**, **Bold**, **Italic**, **Alignment**, **Left Indent**, and **Space Before/After** (`\sb`/`\sa`), with a **Reset to Defaults** button.
+  * Saved definitions override `_PARAGRAPH_STYLES` at runtime and serialize directly into `{\stylesheet ...}` when saving `.rtf` files.
+* **Tab 3 — Font Translation (Windows/WordPad -> Linux):**  OPTIONAL prefer to load settings
+  * Editable mapping table (`source_font -> target_font`) applied during `_deserialize_rtf` when a document's `\fonttbl` specifies a Windows font not installed on Linux:
+    * `Arial` -> `Liberation Sans` (or `Sans`)
+    * `Times New Roman` -> `Liberation Serif` (or `Serif`)
+    * `Courier New` -> `Liberation Mono` (or `Monospace`)
+    * `Calibri` -> `Carlito` (or `Sans`)
+    * `Cambria` -> `Caladea` (or `Serif`)
+    * `Segoe UI` / `Tahoma` / `Verdana` -> `Sans`
+  * Optional checkbox: *"Only translate when source font is not installed locally"* (checked via Pango font family list) and *"Preserve original font name on RTF export"* if desired.
+
+
 
 ## Markdown Export (2-Phase Implementation Plan)
 
@@ -309,8 +327,6 @@ Define an ordered list/dict of built-in styles with RTF `\sN` IDs, display label
 * **Format Bar:** Add a `Gtk.ComboBoxText` style selector (`self._combo_style`) at the far left of `_format_toolbar` (before the font selector), guarded by `self._updating_toolbar` and synced in `_update_toolbar_state` whenever the caret moves.
 * **Format Menu & Accelerators:** Add a `Format -> Style` submenu with items and accelerators (`Ctrl+Alt+0`, `Ctrl+Alt+1`, `Ctrl+Alt+2`, `Ctrl+Alt+3`, `Ctrl+Alt+Q`, `Ctrl+Alt+C`) wired to `_on_style_selected(_style_name)`.
 
----
-
 ### Phase 2: Save Document as Markdown (via File Type Selection)(`File -> Save As...`)
 
 #### 1. Model-to-Markdown Serializer (`_serialize_markdown(self)` — New)
@@ -339,56 +355,4 @@ Walk `self._model.paragraphs` and each paragraph's `_text_run` list to produce c
 * **`_on_save_as` & `_save_to_path`:**
   * When the user selects the `Markdown (*.md)` filter in **Save As** (or types a `.md` / `.markdown` filename), automatically append `.md` if no extension was entered and serialize via `self._serialize_markdown().encode("utf-8")` instead of `_serialize_rtf()`.
   * Keep `self._current_file` pointing to the `.rtf` source path when saving to `.md` (or update cleanly if saving directly to `.md`) so subsequent `Ctrl+S` saves continue preserving full RTF formatting unless explicitly saving a `.md` file.
-
-
-## User Interface Enhancements
-
-### Phase 1: Toolbar Enhancement to Accommodate Styles (Classic Word-Style Layout)
-
-To fit the **Style** dropdown comfortably without crowding narrow windows (inspired by classic Word formatting toolbars):
-* **Format Bar (`_format_toolbar`) Left-to-Right Order:**
-  1. **Style selector (`Gtk.ComboBoxText`):** `Normal`, `Heading 1`, `Heading 2`, `Heading 3`, `Heading 4`, `Quote`, `Code Block` (synced in `_update_toolbar_state`).
-  2. **Font family selector (`Gtk.ComboBoxText`)** + **Font size selector (`Gtk.ComboBoxText`)**.
-  3. **Inline character toggles:** **Bold**, **Italic**, **Underline**, **Subscript**, **Superscript**, and **Text Colour**.
-  4. **Paragraph controls:** **Align Left / Center / Right / Justify**, **List (Bullet / Numbered)**, and **Increase / Decrease Indent**.
-* **Optional Compact / 2-Row Split:** If the horizontal width exceeds compact window sizes, allow splitting into either a wider default window width (`~860–920 px`) or two clean Format rows:
-  * **Row 1 (Character & Style):** `Style` | `Font` | `Size` | `B` `I` `U` `x₂` `x²` | `Colour`
-  * **Row 2 (Paragraph & Lists):** `Align Left / Center / Right / Justify` | `Numbering` `Bullets` | `Decrease / Increase Indent`
-
-### Phase 2: Subscript & Superscript Placement (Menus & Custom Font Dialog)
-
-* **Format Menu (`Format -> Style` or directly under `Format -> Font...`):**
-  * Add check menu items **`Sub_script`** (`Ctrl+=` or `Ctrl+Shift+B`) and **`Su_perscript`** (`Ctrl+Shift+=`) right below `Font...` in the `Format` menu (mutually exclusive: enabling one clears the other) so keyboard shortcuts and menu discovery work even when the Format Bar is hidden.
-* **Custom Font Dialog (`_on_font_dialog`):**
-  * Replace the stock `Gtk.FontChooserDialog` (which lacks script and colour controls) with a custom `Gtk.Dialog` (`_font_dialog`) containing:
-    * **Font Family**, **Style (Regular / Bold / Italic / Bold Italic)**, and **Size** lists (or embedded `Gtk.FontChooserWidget`).
-    * **Effects** frame with checkboxes for **Underline**, **Superscript**, and **Subscript** (mutually exclusive radio/checkbox pair) plus a **Text Colour** `Gtk.ColorButton`.
-    * Live **Preview** box showing the combined font, size, colour, underline, and sub/superscript position.
-
-
-## Save preferences
-
-### Phase 1. Storage & Menu Entry
-* **Config File:** Store user settings in .INI file under `GLib.get_user_config_dir()` (`~/.config/wordpad/wordpad.ini`), loaded on startup with safe defaults and saved automatically when clicking **OK** in Preferences.
-* **Menu Entry:** Add a separator + **`_Preferences...`** (`Ctrl+,`) at the bottom of the **`Edit`** menu (`_create_menubar`).
-
-### Phase 2. Tabbed Preferences Dialog (`_on_preferences_dialog`)
-* **Tab 1 — General & Spellcheck:**
-  * Default font family & size for new documents.
-  * Default page size (A4 / Letter / etc.) and default margins.
-  * Enable spellcheck on startup (`True`/`False`) and default spellcheck dictionary (`en_GB`, `en_US`, etc.).
-* **Tab 2 — Paragraph Styles:**
-  * Select any style (`Normal`, `Heading 1–4`, `Quote`, `Code Block`) and customize its **Font**, **Size**, **Bold**, **Italic**, **Alignment**, **Left Indent**, and **Space Before/After** (`\sb`/`\sa`), with a **Reset to Defaults** button.
-  * Saved definitions override `_PARAGRAPH_STYLES` at runtime and serialize directly into `{\stylesheet ...}` when saving `.rtf` files.
-
-
-* **Tab 3 — Font Translation (Windows/WordPad -> Linux):**  OPTIONAL prefer to load settings
-  * Editable mapping table (`source_font -> target_font`) applied during `_deserialize_rtf` when a document's `\fonttbl` specifies a Windows font not installed on Linux:
-    * `Arial` -> `Liberation Sans` (or `Sans`)
-    * `Times New Roman` -> `Liberation Serif` (or `Serif`)
-    * `Courier New` -> `Liberation Mono` (or `Monospace`)
-    * `Calibri` -> `Carlito` (or `Sans`)
-    * `Cambria` -> `Caladea` (or `Serif`)
-    * `Segoe UI` / `Tahoma` / `Verdana` -> `Sans`
-  * Optional checkbox: *"Only translate when source font is not installed locally"* (checked via Pango font family list) and *"Preserve original font name on RTF export"* if desired.
 
