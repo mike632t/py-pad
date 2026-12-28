@@ -237,6 +237,10 @@ Shall we start with the next steps on the to do list (or let me know if you spot
 * **Ruler:**
   * [X] **Interactive Indent Markers on Horizontal Ruler**: Add draggable first-line, hanging, and left/right indent triangles to `_ruler_bar`.
 
+* **Reset Font Attributes:**
+  * [X] Added `Ctrl+Space` (`_clear_character_formatting`) to reset direct character formatting back to each selected paragraph's base style.
+
+
 
 ## To Do
 

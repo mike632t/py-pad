@@ -129,6 +129,7 @@
 #                      first line indentation - MT
 #                    - Replaced  buttons on the print preview window with a
 #                      toolbar - MT
+#                    - Added 'Ctrl+Space' to reset any font attributes - MT
 #
 #  To Do:            - Support for tables, images and headers/footers.
 #                    - Add multi document interface.
@@ -145,7 +146,7 @@ import re
 import gi
 
 NAME = "py-pad"
-VERSION = "0.11.0072"
+VERSION = "0.11.0075"
 DATE = "28 Dec 26"
 AUTHOR = "MT"
 
@@ -1370,6 +1371,14 @@ class _document_window(Gtk.Window):
       )[1]
     )  # Toggle hidden text via Ctrl+Shift+H.
 
+    _key, _mods = Gtk.accelerator_parse("<Control>space")  # Parse Ctrl+Space shortcut for clearing character formatting.
+    self._accel_group.connect(
+      _key, _mods, Gtk.AccelFlags.VISIBLE,
+      lambda _group, _acceleratable, _keyval, _mod: (
+        self._clear_character_formatting(), True
+      )[1]
+    )  # Reset direct character formatting back to active paragraph style via Ctrl+Space.
+
     # Scrolled container with dark grey WordPad-style desk backdrop around the white page.
     self._scrolled = Gtk.ScrolledWindow()
     self._scrolled.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
@@ -2508,6 +2517,63 @@ class _document_window(Gtk.Window):
     else:
       _result = (False, _initial_rgba)  # Return unchanged colour on Cancel.
     _dialog.destroy()
+    return _result
+
+  def _clear_character_formatting(self):
+    #  Reset selected text, selected list markers, or pending typing style to each paragraph's base style.
+    _result = None  # Initialize single-exit return value.
+    _style_map = dict(self._model.styles)  # Map style_name -> style property dictionary from document model.
+    _default_props = _style_map.get(DEFAULT_STYLE, {})  # Fallback Normal style properties for unstyled paragraphs.
+
+    def _base_attrs_for(_para):
+      #  Return the base character attribute dictionary defined by _para's active paragraph style.
+      _style_name = getattr(_para, "style_name", None) or DEFAULT_STYLE  # Resolve active style or Normal fallback.
+      _props = _style_map.get(_style_name, _default_props)  # Look up style property dictionary.
+      _attrs = {
+        "font": _props.get("font", self._model.default_font),
+        "size": float(_props.get("size", self._model.default_size)),
+        "bold": bool(_props.get("bold", False)),
+        "italic": bool(_props.get("italic", False)),
+        "underline": bool(_props.get("underline", False)),
+        "strike": bool(_props.get("strike", False)),
+        "script": "normal",
+        "hidden": False,
+        "rgba": _props.get("rgba", None)
+      }  # Assemble baseline character attributes without altering paragraph alignment or indentation.
+      return _attrs
+
+    # Inspect active selection for highlighted list markers or body text spans.
+    _marker_paras, _ = self._get_selected_marker_paragraphs()  # Detect selected bullet or number markers.
+    _start_pos, _end_pos = self._get_model_selection()  # Fetch ordered selection start and end coordinates.
+    if _marker_paras or _start_pos != _end_pos:
+      _undo_pos = (_marker_paras[0], 0) if _marker_paras else _start_pos  # Choose anchor for undo snapshot.
+      self._model._push_undo(_undo_pos)  # Snapshot document before resetting character formatting.
+      for _marker_para_index in _marker_paras:
+        self._model.paragraphs[_marker_para_index].list_marker_style = None  # Revert marker to inherit run style.
+      if _start_pos != _end_pos:
+        # Reset selected text slice in each spanned paragraph back to that paragraph's own base style.
+        for _para_index in range(_start_pos[0], _end_pos[0] + 1):
+          _para = self._model.paragraphs[_para_index]  # Target paragraph in active selection.
+          _slice_from = _start_pos[1] if _para_index == _start_pos[0] else 0  # Clamp slice start to paragraph.
+          _slice_to = _end_pos[1] if _para_index == _end_pos[0] else _para._length()  # Clamp slice end.
+          if _slice_from < _slice_to:
+            _saved_style_name = _para.style_name  # Preserve named style across font/size reset.
+            self._model._apply_run_style(_para_index, _slice_from, _para_index, _slice_to, **_base_attrs_for(_para))
+            _para.style_name = _saved_style_name  # Restore named style association after resetting runs.
+      self._pending_style = None  # Clear any transient typing style override.
+      self._pending_style_is_named = False
+      self._sync_view_from_model(_start_pos, _end_pos)  # Re-render buffer and preserve active selection.
+    else:
+      # At a collapsed caret, reset pending typing style so subsequent keystrokes use the paragraph's base style.
+      _para_index = max(0, min(_start_pos[0], len(self._model.paragraphs) - 1))  # Clamp paragraph index.
+      _para = self._model.paragraphs[_para_index]  # Inspect active paragraph at caret.
+      _attrs = _base_attrs_for(_para)  # Resolve base character formatting from active paragraph style.
+      self._pending_style = _text_run(
+        u"", _attrs["font"], _attrs["size"], _attrs["bold"], _attrs["italic"],
+        _attrs["underline"], _attrs["rgba"], "normal", "", _attrs["strike"], False
+      )  # Store clean base run template for upcoming typing.
+      self._pending_style_is_named = False
+      self._sync_toolbar_to_cursor()  # Update toolbar toggles and font controls to reflect reset style.
     return _result
 
 #   def _commit_modified_style(self, _chosen_idx, _font_widgets, _para_widgets, _tabs_widgets, _start_pos, _end_pos):
