@@ -122,9 +122,16 @@
 #                    - Fixed the print preview layout - MT
 #              0.11  - Open a new document if file doesn't exist - MT
 #                    - Fixed tab stop alignment in list items -MT
+#  28 Dec 26         - Improved compliance with RTF standards used by other
+#                      word processors - MT
 #
 #
 #  To Do:            - Fix compatibility issues...
+#
+#  Known Issues:     - Tabs can only be Left aligned.
+#                    - Trailing white space does not wrap to next line.
+#                    - Nested lists are not supported.
+#
 #
 
 import os, sys, signal
@@ -133,8 +140,8 @@ import re
 import gi
 
 NAME = "py-pad"
-VERSION = "0.11.0069"
-DATE = "27 Dec 26"
+VERSION = "0.11.0071"
+DATE = "28 Dec 26"
 AUTHOR = "MT"
 
 DEFAULT_WIDTH = 900  # Initial windows size
@@ -1536,18 +1543,16 @@ class _document_window(Gtk.Window):
     _result = (_sheet_width, _sheet_height)
     return _result
 
-  def _apply_rtf_word(self, _word, _param, _state, _font_map, _color_map, _style_map=None):
-    # Update active RTF parser state, page geometry, stylesheet index, tab stops, or emit breaks and characters.
-    _val = int(_param) if _param is not None else None  # Parse optional integer parameter.
+  def _apply_rtf_word(self, _word, _param, _state, _font_map, _color_map, _style_map=None, _ls_map=None):
+    #  Update active RTF parser state, page geometry, stylesheet/list index, tab stops, or emit paragraphs.
+    _val = int(_param) if _param is not None else None
     if _word == "par":
       _state["in_header"] = False
       _para_extra_parts = []
       _para_extra = _state.get("para_extra", {})
       for _tag_name in sorted(_para_extra.keys()):
         _tag_param = _para_extra[_tag_name]
-        _para_extra_parts.append(
-          "\\" + _tag_name + (_tag_param if _tag_param is not None else "")
-        )  # Preserve remaining unknown paragraph-level RTF tags across line breaks.
+        _para_extra_parts.append("\\" + _tag_name + (_tag_param if _tag_param is not None else ""))
       self._model.paragraphs.append(
         _paragraph(
           _state["align"], "none", 1, [],
@@ -1557,59 +1562,70 @@ class _document_window(Gtk.Window):
           False, bool(_state.get("keep", False)), bool(_state.get("keep_next", False)),
           list(_state.get("tab_stops", [])), _state.get("style_name", None)
         )
-      )  # Start a new paragraph inheriting active geometry, spacing, keep flags, tab stops, and style (resetting \pagebb).
+      )
     elif _word == "tab":
       _state["in_header"] = False
-      self._append_rtf_char(u"\t", _state)  # Insert literal tab character.
+      self._append_rtf_char(u"\t", _state)
     elif _word == "u" and _val is not None:
       _state["in_header"] = False
-      _code = _val + 65536 if _val < 0 else _val  # Convert signed 16-bit RTF Unicode value.
+      _code = _val + 65536 if _val < 0 else _val
       if 0 <= _code <= sys.maxunicode and not (0xD800 <= _code <= 0xDFFF):
-        _uni_char = _unichr(_code)  # Decode valid Unicode scalar value.
+        _uni_char = _unichr(_code)
       else:
-        _uni_char = u"\ufffd"  # Replace out-of-range or surrogate code points safely.
+        _uni_char = u"\ufffd"
       self._append_rtf_char(_uni_char, _state)
-      _state["skip_chars"] = _state.get("uc", 1)  # Skip ANSI fallback characters following \uN.
+      _state["skip_chars"] = _state.get("uc", 1)
     elif _word == "uc" and _val is not None:
-      _state["uc"] = max(0, _val)  # Update count of ANSI fallback chars after Unicode escapes.
+      _state["uc"] = max(0, _val)
       if _state.get("in_header", False):
         _header_extra = _state.setdefault("header_extra", {})
         _header_extra[_word] = _param
     elif _word == "pard":
       _state["in_header"] = False
-      _state["style_name"] = None  # Reset named paragraph style on \pard.
-      _state["align"] = "left"  # Reset paragraph formatting to defaults.
+      _state["style_name"] = None
+      _state["align"] = "left"
       _state["left_indent"] = 0
       _state["first_indent"] = 0
-      _state["right_indent"] = 0  # Reset right indentation to 0 twips on \pard.
-      _state["space_before"] = 0  # Reset paragraph space-before to 0 twips on \pard.
-      _state["space_after"] = 0  # Reset paragraph space-after to 0 twips on \pard.
-      _state["line_spacing"] = 240  # Reset line spacing to single (240) on \pard.
-      _state["page_break_before"] = False  # Reset page-break-before on \pard.
-      _state["keep"] = False  # Reset keep-lines-together on \pard.
-      _state["keep_next"] = False  # Reset keep-with-next on \pard.
-      _state["tab_stops"] = []  # Clear custom tab stops on \pard.
-      _state["next_tab_align"] = "left"  # Reset pending tab alignment modifier to left.
+      _state["right_indent"] = 0
+      _state["space_before"] = 0
+      _state["space_after"] = 0
+      _state["line_spacing"] = 240
+      _state["page_break_before"] = False
+      _state["keep"] = False
+      _state["keep_next"] = False
+      _state["tab_stops"] = []
+      _state["next_tab_align"] = "left"
       _state["para_extra"] = {}
       _para = self._model.paragraphs[-1]
-      _para.style_name = None  # Reset active paragraph named style on \pard.
+      _para.style_name = None
       _para.align = "left"
       _para.left_indent = 0
       _para.first_indent = 0
-      _para.right_indent = 0  # Reset active paragraph right indentation on \pard.
-      _para.space_before = 0  # Reset active paragraph space-before on \pard.
-      _para.space_after = 0  # Reset active paragraph space-after on \pard.
-      _para.line_spacing = 240  # Reset active paragraph line spacing on \pard.
-      _para.page_break_before = False  # Reset active paragraph page-break-before on \pard.
-      _para.keep = False  # Reset active paragraph keep-lines-together on \pard.
-      _para.keep_next = False  # Reset active paragraph keep-with-next on \pard.
-      _para.tab_stops = []  # Clear active paragraph custom tab stops on \pard.
+      _para.right_indent = 0
+      _para.space_before = 0
+      _para.space_after = 0
+      _para.line_spacing = 240
+      _para.page_break_before = False
+      _para.keep = False
+      _para.keep_next = False
+      _para.tab_stops = []
+    elif _word == "ls" and _val is not None and _val > 0:
+      _state["in_header"] = False
+      if _ls_map is not None and _val in _ls_map:
+        _para = self._model.paragraphs[-1]
+        _ls_style, _ls_start, _ls_marker = _ls_map[_val]
+        _para.list_style = _ls_style
+        _para.list_start = _ls_start
+        if _ls_marker is not None:
+          _para.list_marker_style = _ls_marker._clone(u"")
+        _para.left_indent = max(-720, int(_state.get("left_indent", 720)) - 720)
+        _para.first_indent = int(_state.get("first_indent", -360)) + 360
     elif _word == "s" and _val is not None:
       _state["in_header"] = False
       _resolved_style = _style_map.get(_val, None) if _style_map is not None else None
-      _state["style_name"] = _resolved_style  # Record active named style from \stylesheet.
+      _state["style_name"] = _resolved_style
       _para = self._model.paragraphs[-1]
-      _para.style_name = _resolved_style  # Apply named style to active paragraph.
+      _para.style_name = _resolved_style
       if _resolved_style is not None:
         _matched_props = None
         _s_idx = 0
@@ -1618,167 +1634,159 @@ class _document_window(Gtk.Window):
             _matched_props = self._model.styles[_s_idx][1]
           _s_idx += 1
         if _matched_props is not None:
-          _style_align = _matched_props.get("align", "left")
-          _style_left = int(_matched_props.get("left_indent", 0))
-          _style_first = int(_matched_props.get("first_indent", 0))
-          _style_right = int(_matched_props.get("right_indent", 0))
-          _style_before = int(_matched_props.get("space_before", 0))
-          _style_after = int(_matched_props.get("space_after", 0))
-          _style_line = max(240, int(_matched_props.get("line_spacing", 240)))
-          _style_keep_next = bool(_matched_props.get("keep_next", False))
-          _style_page_break = bool(_matched_props.get("page_break_before", False))
-          _style_list = _matched_props.get("list_style", "none")
-          _style_tabs = list(_matched_props.get("tab_stops", []))
-          _state["align"] = _style_align
-          _state["left_indent"] = _style_left
-          _state["first_indent"] = _style_first
-          _state["right_indent"] = _style_right
-          _state["space_before"] = _style_before
-          _state["space_after"] = _style_after
-          _state["line_spacing"] = _style_line
-          _state["keep_next"] = _style_keep_next
-          _state["page_break_before"] = _style_page_break
-          _state["tab_stops"] = list(_style_tabs)
-          _para.align = _style_align
-          _para.left_indent = _style_left
-          _para.first_indent = _style_first
-          _para.right_indent = _style_right
-          _para.space_before = _style_before
-          _para.space_after = _style_after
-          _para.line_spacing = _style_line
-          _para.keep_next = _style_keep_next
-          _para.page_break_before = _style_page_break
-          _para.list_style = _style_list
-          _para.tab_stops = list(_style_tabs)
+          _state["align"] = _matched_props.get("align", "left")
+          _state["left_indent"] = int(_matched_props.get("left_indent", 0))
+          _state["first_indent"] = int(_matched_props.get("first_indent", 0))
+          _state["right_indent"] = int(_matched_props.get("right_indent", 0))
+          _state["space_before"] = int(_matched_props.get("space_before", 0))
+          _state["space_after"] = int(_matched_props.get("space_after", 0))
+          _state["line_spacing"] = max(240, int(_matched_props.get("line_spacing", 240)))
+          _state["keep_next"] = bool(_matched_props.get("keep_next", False))
+          _state["page_break_before"] = bool(_matched_props.get("page_break_before", False))
+          _state["tab_stops"] = list(_matched_props.get("tab_stops", []))
+          _para.align = _state["align"]
+          _para.left_indent = _state["left_indent"]
+          _para.first_indent = _state["first_indent"]
+          _para.right_indent = _state["right_indent"]
+          _para.space_before = _state["space_before"]
+          _para.space_after = _state["space_after"]
+          _para.line_spacing = _state["line_spacing"]
+          _para.keep_next = _state["keep_next"]
+          _para.page_break_before = _state["page_break_before"]
+          _para.list_style = _matched_props.get("list_style", "none")
+          _para.tab_stops = list(_state["tab_stops"])
     elif _word == "plain":
-      _state["font"] = self._model.default_font  # Reset all character attributes to defaults.
+      _state["font"] = self._model.default_font
       _state["size"] = self._model.default_size
       _state["bold"] = False
       _state["italic"] = False
       _state["underline"] = False
-      _state["strike"] = False  # Reset strikethrough on \plain.
-      _state["hidden"] = False  # Reset hidden text on \plain.
+      _state["strike"] = False
+      _state["hidden"] = False
       _state["rgba"] = None
       _state["script"] = "normal"
       _state["extra_tags"] = {}
     elif _word == "paperw" and _val is not None and _val > 0:
-      self._model.paper_width = _val  # Store document paper width in twips.
+      self._model.paper_width = _val
     elif _word == "paperh" and _val is not None and _val > 0:
-      self._model.paper_height = _val  # Store document paper height in twips.
+      self._model.paper_height = _val
+    elif _word == "lndscpsxn":
+      if self._model.paper_width < self._model.paper_height:
+        self._model.paper_width, self._model.paper_height = self._model.paper_height, self._model.paper_width
     elif _word == "margl" and _val is not None and _val >= 0:
-      self._model.margin_left = _val  # Store left margin in twips.
+      self._model.margin_left = _val
     elif _word == "margr" and _val is not None and _val >= 0:
-      self._model.margin_right = _val  # Store right margin in twips.
+      self._model.margin_right = _val
     elif _word == "margt" and _val is not None and _val >= 0:
-      self._model.margin_top = _val  # Store top margin in twips.
+      self._model.margin_top = _val
     elif _word == "margb" and _val is not None and _val >= 0:
-      self._model.margin_bottom = _val  # Store bottom margin in twips.
+      self._model.margin_bottom = _val
     elif _word in ("ql", "qc", "qr", "qj"):
       _state["in_header"] = False
-      _state["align"] = {"ql": "left", "qc": "center", "qr": "right", "qj": "justify"}[_word]  # Set paragraph alignment.
+      _state["align"] = {"ql": "left", "qc": "center", "qr": "right", "qj": "justify"}[_word]
       self._model.paragraphs[-1].align = _state["align"]
     elif _word in ("tqc", "tqr", "tqdec"):
       _state["in_header"] = False
-      _state["next_tab_align"] = {"tqc": "center", "tqr": "right", "tqdec": "decimal"}[_word]  # Queue tab alignment for next \txN.
+      _state["next_tab_align"] = {"tqc": "center", "tqr": "right", "tqdec": "decimal"}[_word]
     elif _word == "tx" and _val is not None:
       _state["in_header"] = False
-      _tab_align = _state.get("next_tab_align", "left")  # Consume queued tab alignment modifier (defaulting to left).
-      _state["next_tab_align"] = "left"  # Reset pending tab alignment for subsequent \txN tags.
-      _stops = [(_p, _a) for (_p, _a) in _state.get("tab_stops", []) if _p != max(0, _val)]  # Replace duplicate position if present.
-      _stops.append((max(0, _val), _tab_align))  # Append (position_twips, align) tuple.
-      _stops.sort(key=lambda _item: _item[0])  # Keep tab stops sorted ascending by twip position.
-      _state["tab_stops"] = _stops  # Save updated tab stops in active parser state.
-      self._model.paragraphs[-1].tab_stops = list(_stops)  # Apply updated tab stops to active paragraph.
+      _tab_align = _state.get("next_tab_align", "left")
+      _state["next_tab_align"] = "left"
+      _stops = [(_p, _a) for (_p, _a) in _state.get("tab_stops", []) if _p != max(0, _val)]
+      _stops.append((max(0, _val), _tab_align))
+      _stops.sort(key=lambda _item: _item[0])
+      _state["tab_stops"] = _stops
+      self._model.paragraphs[-1].tab_stops = list(_stops)
     elif _word == "li" and _val is not None:
       _state["in_header"] = False
-      _state["left_indent"] = _val  # Set paragraph left indent in twips.
+      _state["left_indent"] = _val
       _para = self._model.paragraphs[-1]
       if _para.list_style != "none":
-        _para.left_indent = max(-720, _val - 720)  # Subtract base 720-twip list margin.
+        _para.left_indent = max(-720, _val - 720)
       else:
-        _para.left_indent = max(0, _val)  # Apply left indent directly on empty or non-list paragraphs.
+        _para.left_indent = max(0, _val)
     elif _word == "fi" and _val is not None:
       _state["in_header"] = False
-      _state["first_indent"] = _val  # Set first-line or hanging indent in twips.
+      _state["first_indent"] = _val
       _para = self._model.paragraphs[-1]
       if _para.list_style != "none":
-        _para.first_indent = _val + 360  # Offset base -360-twip hanging list indent.
+        _para.first_indent = _val + 360
       else:
-        _para.first_indent = _val  # Apply first-line indent directly on empty or non-list paragraphs.
+        _para.first_indent = _val
     elif _word == "ri" and _val is not None:
       _state["in_header"] = False
-      _state["right_indent"] = max(0, _val)  # Store paragraph right indent in twips.
-      self._model.paragraphs[-1].right_indent = max(0, _val)  # Apply right indent to active paragraph.
+      _state["right_indent"] = max(0, _val)
+      self._model.paragraphs[-1].right_indent = max(0, _val)
     elif _word == "sb" and _val is not None:
       _state["in_header"] = False
-      _state["space_before"] = max(0, _val)  # Store paragraph space-before in twips.
-      self._model.paragraphs[-1].space_before = max(0, _val)  # Apply space-before to active paragraph.
+      _state["space_before"] = max(0, _val)
+      self._model.paragraphs[-1].space_before = max(0, _val)
     elif _word == "sa" and _val is not None:
       _state["in_header"] = False
-      _state["space_after"] = max(0, _val)  # Store paragraph space-after in twips.
-      self._model.paragraphs[-1].space_after = max(0, _val)  # Apply space-after to active paragraph.
+      _state["space_after"] = max(0, _val)
+      self._model.paragraphs[-1].space_after = max(0, _val)
     elif _word == "sl" and _val is not None:
       _state["in_header"] = False
-      _spacing_val = max(240, abs(_val))  # Store line spacing value (240ths of a line for \slmult1).
+      _spacing_val = max(240, abs(_val))
       _state["line_spacing"] = _spacing_val
-      self._model.paragraphs[-1].line_spacing = _spacing_val  # Apply line spacing to active paragraph.
+      self._model.paragraphs[-1].line_spacing = _spacing_val
     elif _word == "slmult":
-      _state["in_header"] = False  # Acknowledge \slmult1 multiple-line-spacing modifier.
+      _state["in_header"] = False
     elif _word == "pagebb":
       _state["in_header"] = False
-      _enabled = (_val != 0)  # Enable page-break-before unless \pagebb0 is given.
+      _enabled = (_val != 0)
       _state["page_break_before"] = _enabled
-      self._model.paragraphs[-1].page_break_before = _enabled  # Apply page-break-before to active paragraph.
+      self._model.paragraphs[-1].page_break_before = _enabled
     elif _word == "keep":
       _state["in_header"] = False
-      _enabled = (_val != 0)  # Enable keep-lines-together unless \keep0 is given.
+      _enabled = (_val != 0)
       _state["keep"] = _enabled
-      self._model.paragraphs[-1].keep = _enabled  # Apply keep-lines-together to active paragraph.
+      self._model.paragraphs[-1].keep = _enabled
     elif _word == "keepn":
       _state["in_header"] = False
-      _enabled = (_val != 0)  # Enable keep-with-next unless \keepn0 is given.
+      _enabled = (_val != 0)
       _state["keep_next"] = _enabled
-      self._model.paragraphs[-1].keep_next = _enabled  # Apply keep-with-next to active paragraph.
+      self._model.paragraphs[-1].keep_next = _enabled
     elif _word == "b":
-      _state["bold"] = (_val != 0)  # Enable bold unless \b0 is given.
+      _state["bold"] = (_val != 0)
     elif _word == "i":
-      _state["italic"] = (_val != 0)  # Enable italic unless \i0 is given.
+      _state["italic"] = (_val != 0)
     elif _word == "ul":
-      _state["underline"] = (_val != 0)  # Enable underline unless \ul0 is given.
+      _state["underline"] = (_val != 0)
     elif _word == "ulnone":
-      _state["underline"] = False  # Disable underline explicitly.
+      _state["underline"] = False
     elif _word == "strike":
-      _state["strike"] = (_val != 0)  # Enable strikethrough unless \strike0 is given.
+      _state["strike"] = (_val != 0)
     elif _word == "v":
-      _state["hidden"] = (_val != 0)  # Enable hidden text unless \v0 is given.
+      _state["hidden"] = (_val != 0)
     elif _word == "super":
-      _state["script"] = "normal" if _val == 0 else "super"  # Toggle superscript baseline mode.
+      _state["script"] = "normal" if _val == 0 else "super"
     elif _word == "sub":
-      _state["script"] = "normal" if _val == 0 else "sub"  # Toggle subscript baseline mode.
+      _state["script"] = "normal" if _val == 0 else "sub"
     elif _word == "nosupersub":
-      _state["script"] = "normal"  # Return baseline to normal position.
+      _state["script"] = "normal"
     elif _word == "f" and _val is not None:
-      _state["font"] = _font_map.get(_val, self._model.default_font)  # Switch active font family from \fonttbl.
+      _state["font"] = _font_map.get(_val, self._model.default_font)
     elif _word == "fs" and _val is not None:
-      _state["size"] = max(1.0, _val / 2.0)  # Convert RTF half-points to point size.
+      _state["size"] = max(1.0, _val / 2.0)
     elif _word == "cf" and _val is not None:
-      _state["rgba"] = _color_map.get(_val, None)  # Switch active foreground colour from \colortbl.
+      _state["rgba"] = _color_map.get(_val, None)
     elif _word in ("widowctrl", "nowidowctrl"):
-      _para_extra = _state.setdefault("para_extra", {})  # Preserve remaining paragraph widow-control flags.
+      _para_extra = _state.setdefault("para_extra", {})
       if _param == "0" and _word == "widowctrl":
         _para_extra.pop(_word, None)
       else:
         _para_extra[_word] = _param
     elif _word in ("deflang", "deflangfe", "viewkind", "viewscale"):
       if _state.get("in_header", False):
-        _header_extra = _state.setdefault("header_extra", {})  # Preserve document-level header metadata.
+        _header_extra = _state.setdefault("header_extra", {})
         _header_extra[_word] = _param
     elif not _state.get("in_header", False) and _word not in (
-      "rtf", "ansi", "ansicpg", "deff", "page",
+      "rtf", "ansi", "ansicpg", "deff", "page", "ilvl",
       "sect", "sectd", "trowd", "cell", "row", "intbl", "itap",
       "highlight", "cb", "chshdng", "chcbpat"
     ):
-      _extra_tags = _state.setdefault("extra_tags", {})  # Retain unrecognised character control words.
+      _extra_tags = _state.setdefault("extra_tags", {})
       if _param == "0":
         _extra_tags.pop(_word, None)
       else:
@@ -1869,6 +1877,87 @@ class _document_window(Gtk.Window):
 #     _result = _combo
 #     return _result
 
+  def _build_rtf_list_tables(self, _register_font, _register_color):
+    #  Build RTF 1.5+ listtable and listoverridetable groups and map paragraph indices to \lsN IDs.
+    _nfc_map = {
+      "dec": 0,
+      "ucrm": 1,
+      "lcrm": 2,
+      "ucltr": 3,
+      "lcltr": 4,
+      "bullet": 23
+    }  # Map internal list_style codes to standard RTF \levelnfcN numbering types.
+    _blocks = []  # Ordered list of (list_id, list_style, list_start, marker_style) definitions.
+    _para_to_ls = {}  # Map paragraph index to 1-based \lsN list override identifier.
+    _para_index = 0
+    _para_count = len(self._model.paragraphs)
+    while _para_index < _para_count:
+      _para = self._model.paragraphs[_para_index]
+      if _para.list_style != "none":
+        _block_style = _para.list_style
+        _block_start = max(1, int(_para.list_start))
+        _marker_style = getattr(_para, "list_marker_style", None)
+        _list_id = len(_blocks) + 1
+        _blocks.append((_list_id, _block_style, _block_start, _marker_style))
+        # Assign contiguous paragraphs sharing the same list style to this list override block.
+        _scan_index = _para_index
+        while _scan_index < _para_count and self._model.paragraphs[_scan_index].list_style == _block_style:
+          _para_to_ls[_scan_index] = _list_id
+          _scan_index += 1
+        _para_index = _scan_index
+      else:
+        _para_index += 1
+
+    if not _blocks:
+      _result = ("", {})  # Omit list tables completely when the document contains no list paragraphs.
+    else:
+      _list_entries = []
+      _override_entries = []
+      for _list_id, _block_style, _block_start, _marker_style in _blocks:
+        _nfc = _nfc_map.get(_block_style, 0)
+        if _block_style == "bullet":
+          _lvl_text = "\\leveltext\\'01\\u8226 ?;"  # Standard Unicode round bullet (U+2022) for cross-platform font support.
+          _lvl_nums = "\\levelnumbers;"  # Bullets have no replaceable number placeholders.
+          _font_idx = _register_font(_marker_style.font) if _marker_style is not None else 0
+        else:
+          _lvl_text = "\\leveltext\\'02\\'00.;"  # Number placeholder followed by period (e.g. "1.").
+          _lvl_nums = "\\levelnumbers\\'01;"  # Mark byte offset 1 as the replaceable sequence counter.
+          _font_idx = _register_font(_marker_style.font) if _marker_style is not None else 0
+        _marker_tags = "\\f" + format(_font_idx, "d")
+        if _marker_style is not None:
+          _half_pts = int(round(_marker_style.size * 2.0))
+          _marker_tags += "\\fs" + format(_half_pts, "d")
+          if _marker_style.bold:
+            _marker_tags += "\\b"
+          if _marker_style.italic:
+            _marker_tags += "\\i"
+          _color_idx = _register_color(_marker_style.rgba)
+          if _color_idx > 0:
+            _marker_tags += "\\cf" + format(_color_idx, "d")
+        _level_def = (
+          "{\\listlevel\\levelnfc" + format(_nfc, "d")
+          + "\\levelnfcn" + format(_nfc, "d")
+          + "\\leveljc0\\leveljcn0\\levelfollow0"
+          + "\\levelstartat" + format(_block_start, "d")
+          + _lvl_text + _lvl_nums + _marker_tags
+          + "\\fi-360\\li720}"
+        )  # Format level 0 geometry and glyph template for LibreOffice, Word, and AbiWord.
+        _list_entries.append(
+          "{\\list\\listtemplateid" + format(_list_id, "d")
+          + "\\listhybrid" + _level_def
+          + "{\\listname ;}\\listid" + format(_list_id, "d") + "}"
+        )
+        _override_entries.append(
+          "{\\listoverride\\listid" + format(_list_id, "d")
+          + "\\listoverridecount0\\ls" + format(_list_id, "d") + "}"
+        )
+      _tables_str = (
+        "{\\*\\listtable" + "".join(_list_entries) + "}"
+        + "{\\*\\listoverridetable" + "".join(_override_entries) + "}"
+      )
+      _result = (_tables_str, _para_to_ls)
+    return _result
+
   def _build_rtf_font_table(self, _fonts):
     # Serialize the RTF fonttbl group with Windows-compatible family and pitch tags.
     _font_entries = []  # Collect formatted RTF font definition blocks.
@@ -1884,14 +1973,35 @@ class _document_window(Gtk.Window):
     return _result
 
   def _build_rtf_stylesheet(self, _register_font, _register_color):
-    # Serialize self._model.styles into an RTF 1.0 {\stylesheet ...} header group with \sbasedonN and \snextN.
+    #  Serialize self._model.styles in parent-first order into an RTF {\stylesheet ...} group.
     _id_by_name = {}
     for _entry_name, _entry_props in self._model.styles:
-      _id_by_name[_entry_name] = int(_entry_props.get("style_id", 0))  # Build name-to-ID lookup for style links.
+      _id_by_name[_entry_name] = int(_entry_props.get("style_id", 0))
+
+    # Order styles topologically so \sbasedonN parent styles precede derived child styles.
+    _ordered_styles = []
+    _emitted_names = set()
+    _remaining = list(self._model.styles)
+    _progressed = True
+    while _remaining and _progressed:
+      _progressed = False
+      _next_remaining = []
+      for _entry_name, _entry_props in _remaining:
+        _parent_name = _entry_props.get("based_on", None)
+        if not _parent_name or _parent_name in _emitted_names or _parent_name not in _id_by_name:
+          _ordered_styles.append((_entry_name, _entry_props))
+          _emitted_names.add(_entry_name)
+          _progressed = True
+        else:
+          _next_remaining.append((_entry_name, _entry_props))
+      _remaining = _next_remaining
+    for _entry_pair in _remaining:
+      _ordered_styles.append(_entry_pair)
+
     _entries = []
     _align_tags = {"left": "\\ql", "center": "\\qc", "right": "\\qr", "justify": "\\qj"}
     _tab_align_tags = {"center": "\\tqc", "right": "\\tqr", "decimal": "\\tqdec"}
-    for _style_name, _props in self._model.styles:
+    for _style_name, _props in _ordered_styles:
       _style_id = int(_props.get("style_id", 0))
       _based_name = _props.get("based_on", None)
       _based_id = _id_by_name.get(_based_name, None) if _based_name else None
@@ -1899,11 +2009,10 @@ class _document_window(Gtk.Window):
       _next_id = _id_by_name.get(_next_name, _id_by_name.get(DEFAULT_STYLE, 0))
       _header_part = "{\\s" + format(_style_id, "d")
       if _based_id is not None:
-        _header_part += "\\sbasedon" + format(_based_id, "d")  # Emit parent style ID when defined.
+        _header_part += "\\sbasedon" + format(_based_id, "d")
       _header_part += "\\snext" + format(_next_id, "d")
-      _parts = [_header_part]
-      _parts.append(_align_tags.get(_props.get("align", "left"), "\\ql"))
-      _style_list = _props.get("list_style", "none")  # Read list type before computing RTF indentation.
+      _parts = [_header_part, _align_tags.get(_props.get("align", "left"), "\\ql")]
+      _style_list = _props.get("list_style", "none")
       _raw_left = int(_props.get("left_indent", 0))
       _raw_first = int(_props.get("first_indent", 0))
       if _style_list != "none":
@@ -1912,9 +2021,9 @@ class _document_window(Gtk.Window):
           "lcltr": "\\pnlvlbody\\pnlcltr", "ucltr": "\\pnlvlbody\\pnucltr",
           "lcrm": "\\pnlvlbody\\pnlcrm", "ucrm": "\\pnlvlbody\\pnucrm"
         }.get(_style_list, "\\pnlvlbody\\pndec")
-        _parts.append("{\\*\\pn" + _numbering_style_tag + "}")  # Wrap list metadata in a standard RTF destination group.
-        _left_ind = max(0, _raw_left + 720)  # Convert internal list offset to RTF left-margin twips.
-        _first_ind = _raw_first - 360  # Convert internal first-line offset to RTF hanging twips.
+        _parts.append("{\\*\\pn" + _numbering_style_tag + "}")
+        _left_ind = max(0, _raw_left + 720)
+        _first_ind = _raw_first - 360
       else:
         _left_ind = max(0, _raw_left)
         _first_ind = _raw_first
@@ -1935,7 +2044,7 @@ class _document_window(Gtk.Window):
       if _line_sp > 240:
         _parts.append("\\sl" + format(_line_sp, "d") + "\\slmult1")
       if _props.get("page_break_before", False):
-        _parts.append("\\pagebb")  # Emit page-break-before flag when enabled in style.
+        _parts.append("\\pagebb")
       if _props.get("keep_next", False):
         _parts.append("\\keepn")
       for _stop_twips, _stop_align in _props.get("tab_stops", []):
@@ -1951,7 +2060,7 @@ class _document_window(Gtk.Window):
       if _props.get("underline", False):
         _parts.append("\\ul")
       if _props.get("strike", False):
-        _parts.append("\\strike")  # Emit RTF strikethrough control word when enabled in style.
+        _parts.append("\\strike")
       if _color_idx > 0:
         _parts.append("\\cf" + format(_color_idx, "d"))
       _parts.append(" " + self._escape_rtf_text(_style_name) + ";}")
@@ -3200,156 +3309,170 @@ class _document_window(Gtk.Window):
     return _result
 
   def _deserialize_rtf(self, _rtf_text):
-    # Parse RTF text, font/colour/stylesheet tables, lists, indentation, and formatting into the document model.
+    #  Parse RTF text, tables, LibreOffice/Word lists, indentation, and formatting into the document model.
     if isinstance(_rtf_text, bytes):
-      _rtf_text = _rtf_text.decode("latin-1", "replace")  # Decode raw RTF bytes using Windows-1252/Latin-1 fallback.
-    self._model._clear()  # Reset document paragraphs and page geometry before loading RTF content.
-    self._model.paragraphs = [_paragraph(_style_name=None)]  # Start unstyled until an explicit \sN tag is encountered.
+      _rtf_text = _rtf_text.decode("latin-1", "replace")
+    self._model._clear()
+    self._model.paragraphs = [_paragraph(_style_name=None)]
     _state = {
       "font": self._model.default_font, "size": self._model.default_size,
       "bold": False, "italic": False, "underline": False, "strike": False,
-      "hidden": False, "rgba": None,  # Track active character styling including strikethrough and hidden text.
+      "hidden": False, "rgba": None,
       "script": "normal", "align": "left", "left_indent": 0, "first_indent": 0,
       "style_name": None,
       "in_header": True, "skip_chars": 0, "uc": 1, "extra_tags": {}, "para_extra": {}, "header_extra": {}
-    }  # Initialize root parser state dictionary for RTF traversal.
-    _stack = []  # Maintain group state stack for nested { ... } RTF scopes.
-    _font_map = {}  # Map RTF font indices (\fN) to font family names.
-    _color_map = {}  # Map RTF colour indices (\cfN) to normalized RGBA tuples.
-    _style_map = {}  # Map RTF style indices (\sN) to canonical style names.
-    _header_groups = []  # Collect verbatim header destination groups such as \info for round-trip preservation.
-    _length = len(_rtf_text)  # Cache total input string length for bounds checks.
-    _index = 0  # Start scanning at the first character of the RTF stream.
+    }
+    _stack = []
+    _font_map = {}
+    _color_map = {}
+    _style_map = {}
+    _ls_map = {}
+    _list_table_body = ""
+    _override_table_body = ""
+    _header_groups = []
+    _length = len(_rtf_text)
+    _index = 0
     while _index < _length:
-      _char = _rtf_text[_index]  # Inspect current character in RTF stream.
+      _char = _rtf_text[_index]
       if _char == "{":
-        _sub_end = self._find_rtf_group_end(_rtf_text, _index)  # Locate matching closing brace for this group.
-        _group_body = _rtf_text[_index + 1:_sub_end]  # Slice raw contents inside the brace pair.
-        _stripped = _group_body.lstrip()  # Strip leading whitespace to inspect the destination control word.
+        _sub_end = self._find_rtf_group_end(_rtf_text, _index)
+        _group_body = _rtf_text[_index + 1:_sub_end]
+        _stripped = _group_body.lstrip()
         if _stripped.startswith("\\fonttbl"):
-          _font_map = self._parse_rtf_font_table(_group_body)  # Extract font index-to-family mappings.
-          _index = _sub_end + 1  # Advance scanner past the closing brace of \fonttbl.
+          _font_map = self._parse_rtf_font_table(_group_body)
+          if _list_table_body or _override_table_body:
+            _ls_map = self._parse_rtf_list_tables(_list_table_body, _override_table_body, _font_map, _color_map)
+          _index = _sub_end + 1
         elif _stripped.startswith("\\colortbl"):
-          _color_map = self._parse_rtf_color_table(_group_body)  # Extract colour index-to-RGBA mappings.
-          _index = _sub_end + 1  # Advance scanner past the closing brace of \colortbl.
+          _color_map = self._parse_rtf_color_table(_group_body)
+          if _list_table_body or _override_table_body:
+            _ls_map = self._parse_rtf_list_tables(_list_table_body, _override_table_body, _font_map, _color_map)
+          _index = _sub_end + 1
         elif _stripped.startswith("\\stylesheet"):
-          _style_map = self._parse_rtf_stylesheet(_group_body, _font_map, _color_map)  # Parse styles and merge extras.
-          _index = _sub_end + 1  # Advance scanner past the closing brace of \stylesheet.
+          _style_map = self._parse_rtf_stylesheet(_group_body, _font_map, _color_map)
+          _index = _sub_end + 1
+        elif _stripped.startswith("\\*\\listtable") or _stripped.startswith("\\listtable"):
+          _list_table_body = _group_body
+          _ls_map = self._parse_rtf_list_tables(_list_table_body, _override_table_body, _font_map, _color_map)
+          _index = _sub_end + 1
+        elif _stripped.startswith("\\*\\listoverridetable") or _stripped.startswith("\\listoverridetable"):
+          _override_table_body = _group_body
+          _ls_map = self._parse_rtf_list_tables(_list_table_body, _override_table_body, _font_map, _color_map)
+          _index = _sub_end + 1
         elif _stripped.startswith("\\pntext"):
-          _para = self._model.paragraphs[-1]  # Fallback list detection from legacy \pntext groups.
+          _para = self._model.paragraphs[-1]
           if _para.list_style == "none":
-            _numbering_style, _numbering_start = self._infer_list_from_number_text(_group_body)  # Unpack style and starting number.
+            _numbering_style, _numbering_start = self._infer_list_from_number_text(_group_body)
             if _numbering_style is not None:
-              _para.list_style, _para.list_start = _numbering_style, _numbering_start  # Apply inferred list properties.
+              _para.list_style, _para.list_start = _numbering_style, _numbering_start
               if _state.get("left_indent", 0) == 0 and len(self._model.paragraphs) > 1:
                 if self._model.paragraphs[-2].list_style != "none":
-                  _state["left_indent"] = 720  # Inherit standard 720-twip list margin when WordPad omits \pard.
-          _index = _sub_end + 1  # Advance scanner past the closing brace of \pntext group.
+                  _state["left_indent"] = 720
+          _index = _sub_end + 1
         elif _stripped.startswith("\\*\\pn") or _stripped.startswith("\\pn"):
-          _numbering_info = self._parse_rtf_numbering_group(_group_body, _font_map, _color_map)  # Parse list & marker style.
+          _numbering_info = self._parse_rtf_numbering_group(_group_body, _font_map, _color_map)
           if _numbering_info[0] is not None:
-            _para = self._model.paragraphs[-1]  # Target active paragraph for list formatting.
-            _para.list_style, _para.list_start, _para.list_marker_style = _numbering_info  # Apply list properties.
-          _index = _sub_end + 1  # Advance scanner past the closing brace of \pn group.
+            _para = self._model.paragraphs[-1]
+            if _para.list_style == "none":
+              _para.list_style, _para.list_start, _para.list_marker_style = _numbering_info
+            elif _para.list_marker_style is None and _numbering_info[2] is not None:
+              _para.list_marker_style = _numbering_info[2]
+          _index = _sub_end + 1
         elif _stripped.startswith("\\*\\") or _stripped.startswith("\\info"):
           if _state.get("in_header", False) and not _stripped.startswith("\\*\\generator"):
-            _header_groups.append(_rtf_text[_index:_sub_end + 1])  # Preserve header metadata groups verbatim.
-          _index = _sub_end + 1  # Advance scanner past the closing brace of destination group.
+            _header_groups.append(_rtf_text[_index:_sub_end + 1])
+          _index = _sub_end + 1
         else:
-          _saved = dict(_state)  # Push shallow copy of current parser state onto the group stack.
-          _saved["extra_tags"] = dict(_state.get("extra_tags", {}))  # Deep-copy preserved character tags.
-          _saved["para_extra"] = dict(_state.get("para_extra", {}))  # Deep-copy preserved paragraph tags.
-          _stack.append(_saved)  # Save state before entering standard formatting subgroup.
-          _index += 1  # Step inside the opening brace to parse subgroup contents.
+          _saved = dict(_state)
+          _saved["extra_tags"] = dict(_state.get("extra_tags", {}))
+          _saved["para_extra"] = dict(_state.get("para_extra", {}))
+          _stack.append(_saved)
+          _index += 1
       elif _char == "}":
         if len(_stack) > 0:
-          _restored = _stack.pop()  # Restore enclosing group state when leaving a brace scope.
-          _restored["in_header"] = _state["in_header"]  # Keep header-complete flag across group exits.
-          _restored["header_extra"] = _state.get("header_extra", {})  # Preserve document header metadata.
-          _state = _restored  # Activate restored parent group state.
-        _index += 1  # Advance past closing brace.
+          _restored = _stack.pop()
+          _restored["in_header"] = _state["in_header"]
+          _restored["header_extra"] = _state.get("header_extra", {})
+          _state = _restored
+        _index += 1
       elif _char == "\\":
-        _index += 1  # Step past backslash to inspect control symbol or control word.
+        _index += 1
         if _index < _length:
-          _next = _rtf_text[_index]  # Read character immediately following the backslash.
+          _next = _rtf_text[_index]
           if _next in ("\\", "{", "}"):
             if _state.get("skip_chars", 0) > 0:
-              _state["skip_chars"] -= 1  # Consume ANSI fallback character after \uN.
+              _state["skip_chars"] -= 1
             else:
-              _state["in_header"] = False  # Mark document body started upon emitting text.
-              self._append_rtf_char(_next, _state)  # Emit escaped literal backslash or brace.
-            _index += 1  # Advance past escaped symbol.
+              _state["in_header"] = False
+              self._append_rtf_char(_next, _state)
+            _index += 1
           elif _next == "'":
             if _index + 2 < _length:
-              _hex = _rtf_text[_index + 1:_index + 3]  # Slice two-digit hexadecimal character escape.
+              _hex = _rtf_text[_index + 1:_index + 3]
               try:
-                _byte_val = int(_hex, 16)  # Parse hex byte value.
-                _decoded = bytes([_byte_val]).decode("cp1252") if str is not bytes else chr(_byte_val).decode("cp1252")  # Decode Windows-1252 byte to Unicode.
+                _byte_val = int(_hex, 16)
+                _decoded = bytes([_byte_val]).decode("cp1252") if str is not bytes else chr(_byte_val).decode("cp1252")
                 if _state.get("skip_chars", 0) > 0:
-                  _state["skip_chars"] -= 1  # Skip ANSI fallback byte after \uN.
+                  _state["skip_chars"] -= 1
                 else:
-                  _state["in_header"] = False  # Mark document body started upon emitting decoded character.
-                  self._append_rtf_char(_decoded, _state)  # Append decoded character to active paragraph.
+                  _state["in_header"] = False
+                  self._append_rtf_char(_decoded, _state)
               except Exception:
-                pass  # Ignore malformed hex escapes safely.
-              _index += 3  # Advance past quote and two hex digits.
+                pass
+              _index += 3
             else:
-              _index += 1  # Advance past truncated hex escape at end of stream.
+              _index += 1
           elif _next in ("\r", "\n"):
-            _index += 1  # Ignore bare escaped carriage return or linefeed.
+            _index += 1
           elif _next == "~":
-            _state["in_header"] = False  # Mark document body started upon emitting non-breaking space.
-            self._append_rtf_char(u"\u00a0", _state)  # Emit non-breaking space for \~ control symbol.
-            _index += 1  # Advance past tilde control symbol.
+            _state["in_header"] = False
+            self._append_rtf_char(u"\u00a0", _state)
+            _index += 1
           elif _next == "-":
-            _index += 1  # Ignore optional hyphen control symbol \-.
+            _index += 1
           elif _next == "_":
-            _state["in_header"] = False  # Mark document body started upon emitting non-breaking hyphen.
-            self._append_rtf_char(u"\u2011", _state)  # Emit non-breaking hyphen for \_ control symbol.
-            _index += 1  # Advance past underscore control symbol.
+            _state["in_header"] = False
+            self._append_rtf_char(u"\u2011", _state)
+            _index += 1
           elif _next.isalpha():
-            _word_start = _index  # Record start index of alphabetic control word.
+            _word_start = _index
             while _index < _length and _rtf_text[_index].isalpha():
-              _index += 1  # Scan alphabetic RTF control word name.
-            _word = _rtf_text[_word_start:_index]  # Slice control word identifier.
-            _param_start = _index  # Record start index of optional signed integer parameter.
+              _index += 1
+            _word = _rtf_text[_word_start:_index]
+            _param_start = _index
             if _index < _length and _rtf_text[_index] == "-":
-              _index += 1  # Include optional negative sign in numeric parameter.
+              _index += 1
             while _index < _length and _rtf_text[_index].isdigit():
-              _index += 1  # Scan integer parameter digits.
-            _param = _rtf_text[_param_start:_index] if _index > _param_start else None  # Extract parameter string if present.
+              _index += 1
+            _param = _rtf_text[_param_start:_index] if _index > _param_start else None
             if _index < _length and _rtf_text[_index] == " ":
-              _index += 1  # Consume single optional space delimiter after control word.
-            self._apply_rtf_word(_word, _param, _state, _font_map, _color_map, _style_map)  # Dispatch control word handler.
+              _index += 1
+            self._apply_rtf_word(_word, _param, _state, _font_map, _color_map, _style_map, _ls_map)
           else:
-            _index += 1  # Skip unrecognised single-character control symbol.
+            _index += 1
       elif _char in ("\r", "\n"):
-        _index += 1  # Ignore unescaped source line breaks inside RTF markup.
+        _index += 1
       else:
         if _state.get("skip_chars", 0) > 0:
-          _state["skip_chars"] -= 1  # Skip plain-text fallback character following \uN.
+          _state["skip_chars"] -= 1
         elif not _state.get("in_header", False):
-          self._append_rtf_char(_char, _state)  # Append ordinary text character to current paragraph.
-        _index += 1  # Advance scanner to next character in RTF stream.
+          self._append_rtf_char(_char, _state)
+        _index += 1
 
-    # Rebuild preserved RTF header control words (such as \deflang, \viewkind) and metadata groups for round-trip saving.
-    _header_extra_parts = []  # Collect formatted header control words and preserved header groups.
-    _header_extra = _state.get("header_extra", {})  # Fetch preserved header tags dictionary.
+    _header_extra_parts = []
+    _header_extra = _state.get("header_extra", {})
     for _tag_name in sorted(_header_extra.keys()):
-      _tag_param = _header_extra[_tag_name]  # Fetch optional parameter for this header tag.
-      _header_extra_parts.append(
-        "\\" + _tag_name + (_tag_param if _tag_param is not None else "")
-      )  # Rebuild individual header control word string.
+      _tag_param = _header_extra[_tag_name]
+      _header_extra_parts.append("\\" + _tag_name + (_tag_param if _tag_param is not None else ""))
     for _group_str in _header_groups:
-      _header_extra_parts.append(_group_str)  # Append preserved header groups such as {\info...}.
-    self._model.extra_header_rtf = "".join(_header_extra_parts)  # Store rebuilt header tags and groups on model.
+      _header_extra_parts.append(_group_str)
+    self._model.extra_header_rtf = "".join(_header_extra_parts)
 
-    # Drop empty trailing paragraph created by a final \par before the closing brace.
     if len(self._model.paragraphs) > 1 and self._model.paragraphs[-1]._length() == 0:
-      self._model.paragraphs.pop()  # Remove redundant trailing empty paragraph.
+      self._model.paragraphs.pop()
     if len(self._model.paragraphs) == 0:
-      self._model.paragraphs = [_paragraph()]  # Ensure document always holds at least one paragraph.
-    self._model.modified = False  # Mark freshly loaded document as unmodified.
+      self._model.paragraphs = [_paragraph()]
+    self._model.modified = False
     return
 
   def _draw_tab_glyph(self, _cairo_context, _center_x, _base_y, _tab_align):
@@ -6966,151 +7089,159 @@ class _document_window(Gtk.Window):
       Gtk.main_quit()
 
   def _serialize_rtf(self):
-    # Serialize the document model into an RTF 1.x string with stylesheet and Windows-compatible font families.
-    _fonts = [self._model.default_font]  # Ordered font table starting with default font.
-    _colors = []  # Ordered RGB colour table entries.
-    _style_id_map = {}  # Map named style strings to numeric RTF \sN identifiers.
+    #  Serialize the document model into dual-mode RTF 1.5+ compatible with WordPad, LibreOffice, and AbiWord.
+    _fonts = [self._model.default_font]
+    _colors = []
+    _style_id_map = {}
     for _style_name, _style_props in self._model.styles:
-      _style_id_map[_style_name] = int(_style_props.get("style_id", 0))  # Record numeric RTF style ID.
+      _style_id_map[_style_name] = int(_style_props.get("style_id", 0))
 
     def _register_font(_font_name):
-      # Return the index of _font_name in _fonts, appending it if not yet registered.
-      _idx = 0  # Start scanning font list at index 0.
-      _found = False  # Track whether _font_name already exists in _fonts.
+      #  Return the index of _font_name in _fonts, appending it if not yet registered.
+      _idx = 0
+      _found = False
       while _idx < len(_fonts) and not _found:
         if _fonts[_idx] == _font_name:
-          _found = True  # Found existing entry for _font_name.
+          _found = True
         else:
-          _idx += 1  # Advance to next font table slot.
+          _idx += 1
       if not _found:
-        _fonts.append(_font_name)  # Register new font family name.
-        _idx = len(_fonts) - 1  # Return newly appended font index.
+        _fonts.append(_font_name)
+        _idx = len(_fonts) - 1
       return _idx
 
     def _register_color(_rgba):
-      # Return the 1-based colour table index for _rgba, or 0 for automatic default colour.
+      #  Return the 1-based colour table index for _rgba, or 0 for automatic default colour.
       if _rgba is None:
-        _result = 0  # Reserve index 0 for automatic default colour.
+        _result = 0
       else:
         _rgb_tuple = (
           int(round(_rgba[0] * 255.0)),
           int(round(_rgba[1] * 255.0)),
           int(round(_rgba[2] * 255.0))
-        )  # Convert normalized float channels to 8-bit RGB integers.
-        _idx = 0  # Start scanning colour table at index 0.
-        _found = False  # Track whether _rgb_tuple already exists in _colors.
+        )
+        _idx = 0
+        _found = False
         while _idx < len(_colors) and not _found:
           if _colors[_idx] == _rgb_tuple:
-            _found = True  # Found existing colour table entry.
+            _found = True
           else:
-            _idx += 1  # Advance to next colour slot.
+            _idx += 1
         if not _found:
-          _colors.append(_rgb_tuple)  # Append new RGB entry to colour table.
-          _idx = len(_colors) - 1  # Record 0-based slot index.
-        _result = _idx + 1  # Convert 0-based slot to 1-based RTF \cfN index.
+          _colors.append(_rgb_tuple)
+          _idx = len(_colors) - 1
+        _result = _idx + 1
       return _result
 
-    _stylesheet_tbl = self._build_rtf_stylesheet(_register_font, _register_color)  # Build \stylesheet and register fonts/colours.
-    _body_lines = []  # Accumulate serialized RTF paragraph lines.
+    _stylesheet_tbl = self._build_rtf_stylesheet(_register_font, _register_color)
+    _list_tables_tbl, _para_to_ls = self._build_rtf_list_tables(_register_font, _register_color)
+    _body_lines = []
     for _para_idx, _para in enumerate(self._model.paragraphs):
-      _para_parts = ["\\pard"]  # Reset paragraph properties at the start of each paragraph.
-      _para_style = getattr(_para, "style_name", None)  # Read active named paragraph style, or None if customized.
+      _para_parts = ["\\pard"]
+      _para_style = getattr(_para, "style_name", None)
       if _para_style in _style_id_map:
-        _para_parts.append("\\s" + format(_style_id_map[_para_style], "d"))  # Emit RTF \sN stylesheet reference.
+        _para_parts.append("\\s" + format(_style_id_map[_para_style], "d"))
       if _para.extra_rtf:
-        _para_parts.append(_para.extra_rtf)  # Append preserved unknown paragraph-level RTF tags.
+        _para_parts.append(_para.extra_rtf)
       _para_parts.append({"left": "\\ql", "center": "\\qc", "right": "\\qr", "justify": "\\qj"}.get(_para.align, "\\ql"))
       if _para.list_style != "none":
+        _ls_id = _para_to_ls.get(_para_idx, 0)
+        if _ls_id > 0:
+          _para_parts.append("\\ls" + format(_ls_id, "d") + "\\ilvl0")
         _numbering_tag = {
           "bullet": "\\pnlvlblt", "dec": "\\pnlvlbody\\pndec",
           "lcltr": "\\pnlvlbody\\pnlcltr", "ucltr": "\\pnlvlbody\\pnucltr",
           "lcrm": "\\pnlvlbody\\pnlcrm", "ucrm": "\\pnlvlbody\\pnucrm"
-        }.get(_para.list_style, "\\pnlvlbody\\pndec")  # Select RTF list numbering tag for active list style.
+        }.get(_para.list_style, "\\pnlvlbody\\pndec")
         if _para.list_style == "bullet":
-          _numbering_body = _numbering_tag  # Omit \pnstart on bullets so all RTF readers keep them unnumbered.
+          _numbering_body = _numbering_tag
+          _pntext_label = "\\'b7\\tab"
         else:
-          _seq_num = self._model._get_list_number(_para_idx)  # Compute 1-based list item sequence number.
-          _numbering_body = _numbering_tag + "\\pnstart" + format(max(1, int(_seq_num)), "d")  # Emit list start number.
+          _seq_num = self._model._get_list_number(_para_idx)
+          _numbering_body = _numbering_tag + "\\pnstart" + format(max(1, int(_seq_num)), "d")
+          _pntext_label = self._escape_rtf_text(self._model._format_list_marker(_para_idx).rstrip(u"\t")) + "\\tab"
         _marker_style = getattr(_para, "list_marker_style", None)
         if _marker_style is not None:
-          _numbering_font_idx = _register_font(_marker_style.font)
-          _numbering_color_idx = _register_color(_marker_style.rgba)
-          _numbering_half_pts = int(round(_marker_style.size * 2.0))
-          _numbering_body += "\\pnf" + format(_numbering_font_idx, "d") + "\\pnfs" + format(_numbering_half_pts, "d")
+          _num_font_idx = _register_font(_marker_style.font)
+          _num_color_idx = _register_color(_marker_style.rgba)
+          _num_half_pts = int(round(_marker_style.size * 2.0))
+          _numbering_body += "\\pnf" + format(_num_font_idx, "d") + "\\pnfs" + format(_num_half_pts, "d")
           if _marker_style.bold:
             _numbering_body += "\\pnb"
           if _marker_style.italic:
             _numbering_body += "\\pni"
-          if _numbering_color_idx > 0:
-            _numbering_body += "\\pncf" + format(_numbering_color_idx, "d")
-        _para_parts.append("{\\*\\pn" + _numbering_body + "}")  # Wrap paragraph numbering metadata in destination group.
-        _para_parts.append("\\li" + format(int(_para.left_indent + 720), "d"))  # Emit list body left margin.
-        _para_parts.append("\\fi" + format(int(_para.first_indent - 360), "d"))  # Emit list hanging indent.
+          if _num_color_idx > 0:
+            _numbering_body += "\\pncf" + format(_num_color_idx, "d")
+        _para_parts.append("{\\*\\pn" + _numbering_body + "}{\\pntext " + _pntext_label + "}")
+        _para_parts.append("\\li" + format(int(_para.left_indent + 720), "d"))
+        _para_parts.append("\\fi" + format(int(_para.first_indent - 360), "d"))
       else:
         if _para.left_indent > 0:
-          _para_parts.append("\\li" + format(int(_para.left_indent), "d"))  # Emit non-zero left indent.
+          _para_parts.append("\\li" + format(int(_para.left_indent), "d"))
         if _para.first_indent != 0:
-          _para_parts.append("\\fi" + format(int(_para.first_indent), "d"))  # Emit non-zero first-line indent.
+          _para_parts.append("\\fi" + format(int(_para.first_indent), "d"))
       if getattr(_para, "right_indent", 0) > 0:
-        _para_parts.append("\\ri" + format(int(_para.right_indent), "d"))  # Emit non-zero right indent.
+        _para_parts.append("\\ri" + format(int(_para.right_indent), "d"))
       if getattr(_para, "space_before", 0) > 0:
-        _para_parts.append("\\sb" + format(int(_para.space_before), "d"))  # Emit spacing above paragraph.
+        _para_parts.append("\\sb" + format(int(_para.space_before), "d"))
       if getattr(_para, "space_after", 0) > 0:
-        _para_parts.append("\\sa" + format(int(_para.space_after), "d"))  # Emit spacing below paragraph.
+        _para_parts.append("\\sa" + format(int(_para.space_after), "d"))
       if getattr(_para, "line_spacing", 240) > 240:
-        _para_parts.append("\\sl" + format(int(_para.line_spacing), "d") + "\\slmult1")  # Emit line spacing.
+        _para_parts.append("\\sl" + format(int(_para.line_spacing), "d") + "\\slmult1")
       if getattr(_para, "page_break_before", False):
-        _para_parts.append("\\pagebb")  # Emit page break before paragraph.
+        _para_parts.append("\\pagebb")
       if getattr(_para, "keep", False):
-        _para_parts.append("\\keep")  # Emit keep-lines-together flag.
+        _para_parts.append("\\keep")
       if getattr(_para, "keep_next", False):
-        _para_parts.append("\\keepn")  # Emit keep-with-next flag.
+        _para_parts.append("\\keepn")
       for _stop_twips, _stop_align in getattr(_para, "tab_stops", []):
-        _t_tag = {"center": "\\tqc", "right": "\\tqr", "decimal": "\\tqdec"}.get(_stop_align, "")  # Tab align tag.
-        _para_parts.append(_t_tag + "\\tx" + format(int(_stop_twips), "d"))  # Emit custom tab stop position.
-      _runs = _para.runs if len(_para.runs) > 0 else [self._model._style_at(_para_idx, 0)]  # Use active style on empty lines.
+        _t_tag = {"center": "\\tqc", "right": "\\tqr", "decimal": "\\tqdec"}.get(_stop_align, "")
+        _para_parts.append(_t_tag + "\\tx" + format(int(_stop_twips), "d"))
+      _runs = _para.runs if len(_para.runs) > 0 else [self._model._style_at(_para_idx, 0)]
       for _run in _runs:
-        _font_idx = _register_font(_run.font)  # Register run font family in \fonttbl.
-        _color_idx = _register_color(_run.rgba)  # Register run colour in \colortbl.
-        _half_pts = int(round(_run.size * 2.0))  # Convert point size to RTF half-points.
-        _run_ctrl = "\\plain\\f" + format(_font_idx, "d") + "\\fs" + format(_half_pts, "d")  # Base character tags.
+        _font_idx = _register_font(_run.font)
+        _color_idx = _register_color(_run.rgba)
+        _half_pts = int(round(_run.size * 2.0))
+        _run_ctrl = "\\plain\\f" + format(_font_idx, "d") + "\\fs" + format(_half_pts, "d")
         if _run.extra_rtf:
-          _run_ctrl += _run.extra_rtf  # Append preserved unknown inline RTF control words.
+          _run_ctrl += _run.extra_rtf
         if _run.bold:
-          _run_ctrl += "\\b"  # Emit bold weight control word.
+          _run_ctrl += "\\b"
         if _run.italic:
-          _run_ctrl += "\\i"  # Emit italic slant control word.
+          _run_ctrl += "\\i"
         if _run.underline:
-          _run_ctrl += "\\ul"  # Emit single underline control word.
+          _run_ctrl += "\\ul"
         if getattr(_run, "strike", False):
-          _run_ctrl += "\\strike"  # Emit strikethrough control word.
+          _run_ctrl += "\\strike"
         if getattr(_run, "hidden", False):
-          _run_ctrl += "\\v"  # Emit hidden text control word.
+          _run_ctrl += "\\v"
         if getattr(_run, "script", "normal") == "super":
-          _run_ctrl += "\\super"  # Emit superscript baseline control word.
+          _run_ctrl += "\\super"
         elif getattr(_run, "script", "normal") == "sub":
-          _run_ctrl += "\\sub"  # Emit subscript baseline control word.
+          _run_ctrl += "\\sub"
         if _color_idx > 0:
-          _run_ctrl += "\\cf" + format(_color_idx, "d")  # Emit foreground colour table index.
-        _para_parts.append("{" + _run_ctrl + " " + self._escape_rtf_text(_run.text) + "}")  # Wrap styled run text.
-      _para_parts.append("\\par")  # Terminate serialized paragraph.
-      _body_lines.append("".join(_para_parts))  # Append complete paragraph string to body output.
-    _font_tbl = self._build_rtf_font_table(_fonts)  # Serialize \fonttbl group.
-    _color_entries = [";"]  # Leading semicolon reserves index 0 for default colour.
+          _run_ctrl += "\\cf" + format(_color_idx, "d")
+        _para_parts.append("{" + _run_ctrl + " " + self._escape_rtf_text(_run.text) + "}")
+      _para_parts.append("\\par")
+      _body_lines.append("".join(_para_parts))
+    _font_tbl = self._build_rtf_font_table(_fonts)
+    _color_entries = [";"]
     for _r, _g, _b in _colors:
       _color_entries.append("\\red" + format(_r, "d") + "\\green" + format(_g, "d") + "\\blue" + format(_b, "d") + ";")
-    _color_tbl = "{\\colortbl" + "".join(_color_entries) + "}"  # Serialize \colortbl group.
+    _color_tbl = "{\\colortbl" + "".join(_color_entries) + "}"
     _geom_tags = (
       "\\paperw" + format(int(self._model.paper_width), "d") + "\\paperh" + format(int(self._model.paper_height), "d") +
       "\\margl" + format(int(self._model.margin_left), "d") + "\\margr" + format(int(self._model.margin_right), "d") +
       "\\margt" + format(int(self._model.margin_top), "d") + "\\margb" + format(int(self._model.margin_bottom), "d")
-    )  # Serialize paper dimensions and page margins in twips.
-    _view_tag = "" if "\\viewkind" in self._model.extra_header_rtf else "\\viewkind1"  # Avoid duplicate \viewkind.
+    )
+    if int(self._model.paper_width) > int(self._model.paper_height):
+      _geom_tags += "\\lndscpsxn"
+    _view_tag = "" if "\\viewkind" in self._model.extra_header_rtf else "\\viewkind1"
     _header = (
-      "{\\rtf1\\ansi\\deff0" + _font_tbl + _color_tbl + _stylesheet_tbl
+      "{\\rtf1\\ansi\\ansicpg1252\\deff0" + _font_tbl + _color_tbl + _stylesheet_tbl + _list_tables_tbl
       + self._model.extra_header_rtf + _geom_tags + _view_tag + "\n"
-    )  # Assemble complete RTF header block.
-    _result = _header + "\n".join(_body_lines) + "\n}"  # Combine header, body paragraphs, and closing brace.
+    )
+    _result = _header + "\n".join(_body_lines) + "\n}"
     return _result
 
   def _parse_rtf_color_table(self, _group_body):
@@ -7151,6 +7282,69 @@ class _document_window(Gtk.Window):
       else:
         _pos += 1
     _result = _font_map
+    return _result
+
+  def _parse_rtf_list_tables(self, _list_table_body, _override_table_body, _font_map, _color_map):
+    #  Parse RTF listtable and listoverridetable groups into an ls_id -> (list_style, list_start, marker_style) dict.
+    _nfc_to_style = {
+      0: "dec",
+      1: "ucrm",
+      2: "lcrm",
+      3: "ucltr",
+      4: "lcltr",
+      23: "bullet"
+    }
+    _lists_by_id = {}
+    _pos = 0
+    _length = len(_list_table_body)
+    while _pos < _length:
+      if _list_table_body[_pos] == "{":
+        _entry = self._extract_rtf_group(_list_table_body, _pos)
+        _pos += len(_entry) + 2
+        if _entry.lstrip().startswith("\\list"):
+          _id_match = re.search(r"\\listid(-?\d+)", _entry)
+          if _id_match:
+            _list_id = int(_id_match.group(1))
+            _lvl_pos = _entry.find("\\listlevel")
+            _lvl_scope = _entry[_lvl_pos:] if _lvl_pos >= 0 else _entry
+            _nfc_match = re.search(r"\\levelnfc(\d+)", _lvl_scope)
+            _nfc_val = int(_nfc_match.group(1)) if _nfc_match else 0
+            _style_code = _nfc_to_style.get(_nfc_val, "dec")
+            _start_match = re.search(r"\\levelstartat(\d+)", _lvl_scope)
+            _start_val = max(1, int(_start_match.group(1))) if _start_match else 1
+            _f_m = re.search(r"\\f(\d+)", _lvl_scope)
+            _fs_m = re.search(r"\\fs(\d+)", _lvl_scope)
+            _b_m = re.search(r"\\b(?![0a-zA-Z\d])", _lvl_scope)
+            _i_m = re.search(r"\\i(?![0a-zA-Z\d])", _lvl_scope)
+            _cf_m = re.search(r"\\cf(\d+)", _lvl_scope)
+            if (_f_m or _fs_m or _b_m or _i_m or _cf_m) and _style_code != "bullet":
+              _f_name = _font_map.get(int(_f_m.group(1)), self._model.default_font) if _f_m else self._model.default_font
+              _f_size = max(1.0, int(_fs_m.group(1)) / 2.0) if _fs_m else self._model.default_size
+              _rgba = _color_map.get(int(_cf_m.group(1)), None) if _cf_m else None
+              _marker_style = _text_run(u"", _f_name, _f_size, bool(_b_m), bool(_i_m), False, _rgba)
+            else:
+              _marker_style = None
+            _lists_by_id[_list_id] = (_style_code, _start_val, _marker_style)
+      else:
+        _pos += 1
+
+    _ls_map = {}
+    _pos = 0
+    _ov_len = len(_override_table_body)
+    while _pos < _ov_len:
+      if _override_table_body[_pos] == "{":
+        _ov_entry = self._extract_rtf_group(_override_table_body, _pos)
+        _pos += len(_ov_entry) + 2
+        _lid_m = re.search(r"\\listid(-?\d+)", _ov_entry)
+        _ls_m = re.search(r"\\ls(\d+)", _ov_entry)
+        if _lid_m and _ls_m:
+          _lid = int(_lid_m.group(1))
+          _ls_id = int(_ls_m.group(1))
+          if _lid in _lists_by_id:
+            _ls_map[_ls_id] = _lists_by_id[_lid]
+      else:
+        _pos += 1
+    _result = _ls_map
     return _result
 
   def _parse_rtf_numbering_group(self, _group_body, _font_map=None, _color_map=None):

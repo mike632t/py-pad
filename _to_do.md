@@ -216,6 +216,7 @@ Shall we start with the next steps on the to do list (or let me know if you spot
   * [X] Fixed `right_indent` wrapping, list marker bold/italic inheritance, empty-line height (`\u200b`), `\pagebb` / `\keepn` pagination, direct Cairo preview drawing, and horizontal page centering.
 
 * **Font Dialog**
+  * **Font Dialog (`Format -> Font...`):** Replaced `Gtk.FontChooserDialog` with a custom `520px` `Gtk.Dialog` (`_on_font_dialog`) sharing `_build_style_font_tab(None)`.
   * [X] Aligned Font dialog (`Format -> Font...`) with the Style dialog's Font tab (`_build_style_font_tab`), sharing the custom layout, font/size controls, formatting checkboxes, and Automatic/Custom colour swatch.
 
 * **Bug Fix:**
@@ -225,8 +226,13 @@ Shall we start with the next steps on the to do list (or let me know if you spot
   * [X] Opens a new window if the filename specified on the command line doesn't exist but does create it until it is saved
 
 * **Bug Fix:**
-  * [X] Fixed tab-stop alignment in list items across `Gtk.TextView` and Print Preview by measuring list marker widths (`_build_tabs`) so wide markers (e.g., `vii.`, `viii.`) snap cleanly without consuming user tab stops, and unifying Print Preview list layout with `_build_tabs`.
+  * [X] **Tabs in List Items (`_build_tabs`, `_sync_view_from_model`):** Anchored list tab stops past `left_margin` while keeping stop `0` wide enough to clear the hanging marker and snapping line 1 forward to the next `0.5 in` (`720 twips`) grid stop only when the marker overflows.
+  * [X] **Print & Print Preview (`_on_print`, `_create_paragraph_entries`):** Unified layout measurement with `Gtk.TextView`'s 96-DPI `Pango.Context` scaled by `0.75` onto 72-DPI Cairo pages with `cairo.HINT_METRICS_ON` and embedded list markers.
 
+* **Cross-Platform Interoperability**
+  * [X] Dual-Mode RTF List Export (`_build_rtf_list_tables`, `_serialize_rtf`): , emits RTF 1.5+ `{\*\listtable}` and `{\*\listoverridetable}` (`\levelnfc0`..`4`, `\levelnfc23` with cross-platform `\u8226 ?` bullet glyph, and `\levelstartatN`) alongside WordPad-compatible `{\*\pn ...}` and legacy `{\pntext ...}` fallback text so bulleted and numbered lists render identically in **Windows WordPad**, **LibreOffice Writer**, and **AbiWord**. Avoids registering unused `Symbol` font entries in `{\fonttbl}` when no bullet lists are present.
+  * [X] RTF Importer (`_parse_rtf_list_tables`, `_deserialize_rtf`, `_apply_rtf_word`), added `_parse_rtf_list_tables` and `\lsN` support in `_apply_rtf_word` so `.rtf` files saved by **LibreOffice Writer** and **AbiWord** import list types, start numbers, marker styles, and hanging indentation cleanly. Added `\lndscpsxn` handling on import and automatic `\lndscpsxn` emission on export when `paper_width > paper_height`.
+  * [X] RTF Header & Stylesheet Standards Compliance (`_build_rtf_stylesheet`, `_serialize_rtf`), added `\ansicpg1252` to the RTF file header.Added topological `based_on` sorting in `_build_rtf_stylesheet` so parent styles (`\sbasedonN`) are always emitted ahead of derived child styles.
 
 ## To Do
 
