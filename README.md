@@ -11,7 +11,7 @@ with minimal intervention (mostly just tidying up the comments and creating
 this README!).
 
 <p align="center">
-  <img src="py-pad.png" alt="py-pad screenshot" width="600">
+  <img src="img/py-pad.png" alt="py-pad screenshot" width="600">
 </p>
 
 ### Requirements
