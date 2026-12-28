@@ -121,9 +121,10 @@
 #                    - Fixed indentation in print preview - MT
 #                    - Fixed the print preview layout - MT
 #              0.11  - Open a new document if file doesn't exist - MT
+#                    - Fixed tab stop alignment in list items -MT
 #
 #
-#  To Do:            - Fix Tabs in list items ?
+#  To Do:            - Fix compatibility issues...
 #
 
 import os, sys, signal
@@ -2241,53 +2242,64 @@ class _document_window(Gtk.Window):
     }
     return _result
 
-  def _build_tabs(self, _para, _is_list, _dpi=96.0):
-    # Build a Pango.TabArray at _dpi aligned to ruler coordinates for indented and list paragraphs.
-    _units_per_twip = float(_dpi) / 1440.0
-    _default_tab = int(round(720.0 * _units_per_twip))
-    _half_tab = int(round(360.0 * _units_per_twip))
-    _user_left_units = int(round(float(getattr(_para, "left_indent", 0)) * _units_per_twip))
-    _user_first_units = int(round(float(getattr(_para, "first_indent", 0)) * _units_per_twip))
+  def _build_tabs(self, _paragraph, _is_list, _dpi=96.0, _marker_width_units=0):
+    #  Build a Pango.TabArray for Gtk.TextView aligned to ruler coordinates for indented and list paragraphs.
+    _result = None  # Initialize single-exit return value.
+    _units_per_twip = float(_dpi) / 1440.0  # Convert twips (1440 per inch) into target DPI units.
+    _default_tab = int(round(720.0 * _units_per_twip))  # Compute standard 0.5-inch ruler grid step in target units.
+    _half_tab = int(round(360.0 * _units_per_twip))  # Compute 0.25-inch list marker inset in target units.
+    _user_left_units = int(round(float(getattr(_paragraph, "left_indent", 0)) * _units_per_twip))  # Convert paragraph left indent to target units.
+    _user_first_units = int(round(float(getattr(_paragraph, "first_indent", 0)) * _units_per_twip))  # Convert first-line indent to target units.
     _align_map = {
-      "left": Pango.TabAlign.LEFT,
-      "center": getattr(Pango.TabAlign, "CENTER", Pango.TabAlign.LEFT),
-      "right": getattr(Pango.TabAlign, "RIGHT", Pango.TabAlign.LEFT),
-      "decimal": getattr(Pango.TabAlign, "DECIMAL", Pango.TabAlign.LEFT)
+      "left": Pango.TabAlign.LEFT,  # Map left-aligned RTF tab stops to Pango left alignment.
+      "center": getattr(Pango.TabAlign, "CENTER", Pango.TabAlign.LEFT),  # Map centered tab stops with left fallback.
+      "right": getattr(Pango.TabAlign, "RIGHT", Pango.TabAlign.LEFT),  # Map right-aligned tab stops with left fallback.
+      "decimal": getattr(Pango.TabAlign, "DECIMAL", Pango.TabAlign.LEFT)  # Map decimal-aligned tab stops with left fallback.
     }
 
-    # Pango measures tab stops from the line's left start (left_margin + first_indent).
-    _line_origin = (_half_tab + _user_left_units + _user_first_units) if _is_list else (_user_left_units + _user_first_units)
-    _min_rel_pos = (_half_tab - _user_first_units) if _is_list else 1
+    # Gtk.TextView anchors subsequent TabArray stops after left_margin while measuring stop 0 from line 1's marker start.
+    _tab_origin = (_default_tab + _user_left_units) if _is_list else _user_left_units  # Compute Gtk.TextView left_margin relative to printable left margin.
 
-    _stops = []
+    _stops = []  # Accumulate ordered (Pango.TabAlign, relative_offset) pairs.
+    _minimum_relative_position = 0  # Track minimum left_margin-relative offset for user-defined tab stops.
     if _is_list:
-      _marker_tab = max(1, _half_tab - _user_first_units)
-      _stops.append((Pango.TabAlign.LEFT, _marker_tab))  # Advance from list marker to list body column.
+      # Compute marker start and advance line 1 to the next 0.5-inch grid stop only when the marker overflows the body column.
+      _marker_start = _half_tab + _user_left_units + _user_first_units  # Compute list marker X start from printable left margin.
+      _desired_line_start = _tab_origin + max(0, _user_first_units)  # Compute target line-1 text start from printable left margin.
+      _marker_right_edge = _marker_start + int(_marker_width_units)  # Compute right edge of rendered bullet or numeral.
+      if _marker_right_edge > _desired_line_start:
+        # Snap line 1 forward to the next 0.5-inch ruler grid stop when a wide marker overflows the body column.
+        _desired_line_start = ((_marker_right_edge // _default_tab) + 1) * _default_tab  # Find next 0.5-inch grid multiple past marker.
+      _marker_tab = max(1, _desired_line_start - _marker_start)  # Measure stop 0 from marker start so line 1 lands at _desired_line_start.
+      _stops.append((Pango.TabAlign.LEFT, _marker_tab))  # Insert stop 0 to advance from list marker to line 1 body start.
+      _minimum_relative_position = max(0, _desired_line_start - _tab_origin)  # Require user stops to fall past _desired_line_start.
 
-    _custom_stops = getattr(_para, "tab_stops", [])
-    _last_pos = _min_rel_pos if _is_list else 0
-    for _pos_twips, _tab_align in _custom_stops:
-      _ruler_units = int(round(float(_pos_twips) * _units_per_twip))
-      _rel_units = _ruler_units - _line_origin
-      if _rel_units > _min_rel_pos:
-        _stops.append((_align_map.get(_tab_align, Pango.TabAlign.LEFT), _rel_units))
-        _last_pos = max(_last_pos, _rel_units)
+    # Convert paragraph custom tab stops from ruler coordinates into left_margin-relative offsets.
+    _custom_stops = getattr(_paragraph, "tab_stops", [])  # Retrieve ordered (position_twips, alignment) custom stops from the paragraph.
+    _last_position = _minimum_relative_position if _is_list else 0  # Track furthest relative stop placed so default padding follows it.
+    for _position_twips, _tab_alignment in _custom_stops:
+      _ruler_units = int(round(float(_position_twips) * _units_per_twip))  # Convert custom stop position from twips to target DPI units.
+      _relative_units = _ruler_units - _tab_origin  # Express custom stop offset relative to Gtk.TextView left_margin.
+      if _relative_units > _minimum_relative_position:
+        _stops.append((_align_map.get(_tab_alignment, Pango.TabAlign.LEFT), _relative_units))  # Append custom stop at its exact ruler position.
+        _last_position = max(_last_position, _relative_units)  # Advance furthest stop tracker past this custom stop.
 
-    # Pad with standard 0.5-inch default grid stops aligned to ruler inch/half-inch marks.
-    _abs_cursor = _line_origin + _last_pos
-    _next_abs_grid = ((_abs_cursor // _default_tab) + 1) * _default_tab
-    _pad_count = 0
+    # Pad with 16 default 0.5-inch grid stops aligned to ruler inch and half-inch marks.
+    _absolute_cursor = _tab_origin + _last_position  # Compute furthest stop position relative to printable left margin.
+    _next_absolute_grid = ((_absolute_cursor // _default_tab) + 1) * _default_tab  # Find the next 0.5-inch ruler grid multiple past _absolute_cursor.
+    _pad_count = 0  # Count how many default 0.5-inch grid stops have been appended.
     while _pad_count < 16:
-      _rel_grid = _next_abs_grid - _line_origin
-      if _rel_grid > _min_rel_pos:
-        _stops.append((Pango.TabAlign.LEFT, _rel_grid))
-        _pad_count += 1
-      _next_abs_grid += _default_tab
+      _relative_grid = _next_absolute_grid - _tab_origin  # Express grid stop offset relative to Gtk.TextView left_margin.
+      if _relative_grid > _minimum_relative_position:
+        _stops.append((Pango.TabAlign.LEFT, _relative_grid))  # Append left-aligned default 0.5-inch grid stop.
+        _pad_count += 1  # Increment count of added default grid stops.
+      _next_absolute_grid += _default_tab  # Advance to the next 0.5-inch ruler grid multiple.
 
-    _tab_array = Pango.TabArray.new(len(_stops), True)
-    for _idx, (_pango_align, _x_pos) in enumerate(_stops):
-      _tab_array.set_tab(_idx, _pango_align, _x_pos)
-    _result = _tab_array
+    # Populate and return the final Pango.TabArray in target DPI units.
+    _tab_array = Pango.TabArray.new(len(_stops), True)  # Allocate a Pango.TabArray measured in pixels rather than Pango units.
+    for _index, (_pango_align, _position_units) in enumerate(_stops):
+      _tab_array.set_tab(_index, _pango_align, _position_units)  # Write each tab stop's alignment and relative offset into the array.
+    _result = _tab_array  # Assign completed tab array to single-exit return variable.
     return _result
 
   def _choose_text_color(self, _parent_window, _initial_rgba):
@@ -4424,32 +4436,34 @@ class _document_window(Gtk.Window):
     return _result
 
   def _sync_view_from_model(self, _cursor_pos=None, _selection_bound=None):
-    # Rebuild the Gtk.TextBuffer from self._model and restore cursor, scroll position, tags, and tab stops.
+    #  Rebuild the Gtk.TextBuffer from self._model and restore cursor, scroll position, tags, and tab stops.
+    _result = None  # Initialize single-exit return value.
     self._syncing_view = True  # Suppress buffer signal handlers during programmatic rebuild.
-    _vadj = self._scrolled.get_vadjustment() if getattr(self, "_scrolled", None) is not None else None
+    _vadj = self._scrolled.get_vadjustment() if getattr(self, "_scrolled", None) is not None else None  # Fetch vertical scroll adjustment if realized.
     _saved_vscroll = _vadj.get_value() if _vadj is not None else 0.0  # Preserve vertical scroll offset across rebuild.
     self._apply_page_geometry()  # Synchronize sheet dimensions and margins with current model geometry.
     _buffer = self._buffer  # Target Gtk.TextBuffer for the active document view.
     _buffer.set_text("")  # Clear existing buffer text before inserting model paragraphs.
     self._para_line_map = []  # Reset mapping from model paragraph index to (line_start, marker_len).
 
-    _pixels_per_twip = 96.0 / 1440.0  # Convert twips (1440/inch) to screen pixels (96 DPI).
-    _base_left_margin_px = int(round(float(self._model.margin_left) * _pixels_per_twip))  # Sheet left margin in px.
-    _base_right_margin_px = int(round(float(self._model.margin_right) * _pixels_per_twip))  # Sheet right margin in px.
-    _list_tab_px = int(round(720.0 * _pixels_per_twip))  # Default list text column offset (720 twips = 48 px).
-    _hanging_px = int(round(360.0 * _pixels_per_twip))  # Hanging bullet/number offset (360 twips = 24 px).
+    _pixels_per_twip = 96.0 / 1440.0  # Convert twips (1440 per inch) to screen pixels (96 DPI).
+    _base_left_margin_px = int(round(float(self._model.margin_left) * _pixels_per_twip))  # Compute sheet left margin in pixels.
+    _base_right_margin_px = int(round(float(self._model.margin_right) * _pixels_per_twip))  # Compute sheet right margin in pixels.
+    _list_tab_px = int(round(720.0 * _pixels_per_twip))  # Compute default list text column offset (720 twips = 48 px).
+    _hanging_px = int(round(360.0 * _pixels_per_twip))  # Compute hanging bullet/number offset (360 twips = 24 px).
 
     _justify_map = {
-      "left": Gtk.Justification.LEFT,
-      "center": Gtk.Justification.CENTER,
-      "right": Gtk.Justification.RIGHT,
-      "justify": Gtk.Justification.FILL
-    }  # Map model alignment names to Gtk.Justification enum values.
+      "left": Gtk.Justification.LEFT,  # Map left alignment to Gtk.Justification.LEFT.
+      "center": Gtk.Justification.CENTER,  # Map center alignment to Gtk.Justification.CENTER.
+      "right": Gtk.Justification.RIGHT,  # Map right alignment to Gtk.Justification.RIGHT.
+      "justify": Gtk.Justification.FILL  # Map justified alignment to Gtk.Justification.FILL.
+    }
 
     for _para_index, _para in enumerate(self._model.paragraphs):
       _line_start = _buffer.get_end_iter().get_offset()  # Record buffer character offset where paragraph begins.
       _marker = self._model._format_list_marker(_para_index)  # Compute bullet/number prefix or empty string.
-      _marker_len = len(_marker)  # Length in characters of non-editable list prefix.
+      _marker_len = len(_marker)  # Measure character length of non-editable list prefix.
+      _marker_width_px = 0  # Track rendered pixel width of visible list bullet or numeral.
       self._para_line_map.append((_line_start, _marker_len))  # Save line metadata for cursor mapping.
 
       if _marker_len > 0:
@@ -4458,7 +4472,7 @@ class _document_window(Gtk.Window):
         _mark_start = _buffer.get_iter_at_offset(_line_start)  # Locate start of inserted marker.
         _mark_end = _buffer.get_iter_at_offset(_line_start + _marker_len)  # Locate end of inserted marker.
         _buffer.apply_tag_by_name("list_marker", _mark_start, _mark_end)  # Protect list marker from editing.
-        _explicit_marker = getattr(_para, "list_marker_style", None)
+        _explicit_marker = getattr(_para, "list_marker_style", None)  # Fetch optional explicit marker formatting.
         if _explicit_marker is not None:
           _marker_style = _explicit_marker._clone(u"")  # Use explicit bullet/number style template when configured.
         elif len(_para.runs) > 0:
@@ -4471,6 +4485,19 @@ class _document_window(Gtk.Window):
         _marker_style.script = "normal"  # Keep bullet/number on normal baseline.
         for _tag in self._get_run_tags(_marker_style):
           _buffer.apply_tag(_tag, _mark_start, _mark_end)  # Apply styled tags to list marker.
+
+        # Measure rendered pixel width of visible marker glyph (excluding trailing tab) for tab-stop alignment.
+        _marker_label = _marker.rstrip(u"\t")  # Strip trailing tab character before measuring visible glyph width.
+        if len(_marker_label) > 0:
+          _measure_layout = self._textview.create_pango_layout(_marker_label)  # Create 96-DPI layout matching editor font context.
+          _font_desc = Pango.FontDescription()  # Build Pango font description matching _marker_style.
+          _font_desc.set_family(_marker_style.font)  # Set marker font family name.
+          _font_desc.set_size(int(round(_marker_style.size * Pango.SCALE)))  # Set marker point size in Pango units.
+          _font_desc.set_weight(Pango.Weight.BOLD if _marker_style.bold else Pango.Weight.NORMAL)  # Set marker weight.
+          _font_desc.set_style(Pango.Style.ITALIC if _marker_style.italic else Pango.Style.NORMAL)  # Set marker slant.
+          _measure_layout.set_font_description(_font_desc)  # Apply font description to measurement layout.
+          _, _marker_logical = _measure_layout.get_extents()  # Query logical ink/advance rectangle of marker text.
+          _marker_width_px = int(round(float(_marker_logical.width) / float(Pango.SCALE)))  # Convert Pango width to pixels.
 
       _char_offset = _line_start + _marker_len  # Start offset for user-editable paragraph text.
       for _run in _para.runs:
@@ -4485,21 +4512,22 @@ class _document_window(Gtk.Window):
       _line_end = _buffer.get_end_iter().get_offset()  # Record end offset of paragraph before newline.
       if _para_index < len(self._model.paragraphs) - 1:
         _buffer.insert(_buffer.get_end_iter(), "\n")  # Separate paragraphs with a newline character.
+
       # Apply paragraph-level alignment, indentation, vertical spacing, line spacing, and tab stops.
       _is_list = (_para.list_style != "none")  # Check whether paragraph renders as a bulleted or numbered list.
       _user_left_px = int(round(float(_para.left_indent) * _pixels_per_twip))  # Convert left indent to pixels.
-      _user_first_px = int(round(float(_para.first_indent) * _pixels_per_twip))  # Convert first-line indent to px.
-      _user_right_px = int(round(float(getattr(_para, "right_indent", 0)) * _pixels_per_twip))  # Convert right indent.
-      _space_before_px = int(round(float(getattr(_para, "space_before", 0)) * _pixels_per_twip))  # Space before in px.
-      _space_after_px = int(round(float(getattr(_para, "space_after", 0)) * _pixels_per_twip))  # Space after in px.
-      _line_spacing_twips = max(240, int(getattr(_para, "line_spacing", 240)))  # Clamp line spacing to >= Single.
+      _user_first_px = int(round(float(_para.first_indent) * _pixels_per_twip))  # Convert first-line indent to pixels.
+      _user_right_px = int(round(float(getattr(_para, "right_indent", 0)) * _pixels_per_twip))  # Convert right indent to pixels.
+      _space_before_px = int(round(float(getattr(_para, "space_before", 0)) * _pixels_per_twip))  # Convert space before to pixels.
+      _space_after_px = int(round(float(getattr(_para, "space_after", 0)) * _pixels_per_twip))  # Convert space after to pixels.
+      _line_spacing_twips = max(240, int(getattr(_para, "line_spacing", 240)))  # Clamp line spacing to at least Single (240).
       if _is_list:
-        _left_margin_px = max(0, _base_left_margin_px + _list_tab_px + _user_left_px)  # Offset list body by 0.5 in.
+        _left_margin_px = max(0, _base_left_margin_px + _list_tab_px + _user_left_px)  # Offset list body by 0.5 inches.
         _first_indent_px = -_hanging_px + _user_first_px  # Apply hanging indent for list marker column.
       else:
-        _left_margin_px = max(0, _base_left_margin_px + _user_left_px)  # Apply standard left margin + user indent.
+        _left_margin_px = max(0, _base_left_margin_px + _user_left_px)  # Apply standard left margin plus user indent.
         _first_indent_px = _user_first_px  # Apply signed first-line indentation offset.
-      _right_margin_px = max(0, _base_right_margin_px + _user_right_px)  # Apply sheet right margin + user indent.
+      _right_margin_px = max(0, _base_right_margin_px + _user_right_px)  # Apply sheet right margin plus user indent.
 
       _para_tag = _buffer.create_tag(
         None,
@@ -4509,18 +4537,18 @@ class _document_window(Gtk.Window):
         indent=_first_indent_px,
         pixels_above_lines=_space_before_px,
         pixels_below_lines=_space_after_px,
-        tabs=self._build_tabs(_para, _is_list, 96.0)
-      )  # Create anonymous paragraph layout tag with geometry, spacing, and tab stops.
+        tabs=self._build_tabs(_para, _is_list, 96.0, _marker_width_px)
+      )  # Create anonymous paragraph layout tag with geometry, spacing, and marker-aware tab stops.
       if _line_spacing_twips > 240:
         _ref_pt = float(self._model.default_size)  # Track tallest font size in paragraph for line leading math.
         for _run in _para.runs:
           if _run.size > _ref_pt:
             _ref_pt = float(_run.size)  # Update reference point size from tallest run.
-        _extra_leading_px = int(round(((_line_spacing_twips - 240.0) / 240.0) * _ref_pt * (96.0 / 72.0)))
+        _extra_leading_px = int(round(((_line_spacing_twips - 240.0) / 240.0) * _ref_pt * (96.0 / 72.0)))  # Compute extra inter-line pixels.
         _para_tag.set_property("pixels-inside-wrap", max(0, _extra_leading_px))  # Add inter-line spacing in pixels.
       _p_start = _buffer.get_iter_at_offset(_line_start)  # Locate start of paragraph span in buffer.
-      _tag_end = _line_end + 1 if _para_index < len(self._model.paragraphs) - 1 else _line_end
-      _p_end = _buffer.get_iter_at_offset(_tag_end)  # Include trailing newline so empty middle lines keep margins.
+      _tag_end = _line_end + 1 if _para_index < len(self._model.paragraphs) - 1 else _line_end  # Include trailing newline when present.
+      _p_end = _buffer.get_iter_at_offset(_tag_end)  # Resolve end iterator so empty middle lines keep margins.
       _buffer.apply_tag(_para_tag, _p_start, _p_end)  # Apply paragraph layout tag to buffer span.
       if len(_para.runs) == 0 and _p_start.get_offset() < _p_end.get_offset():
         _empty_style = self._model._style_at(_para_index, 0)  # Resolve font and size for empty paragraph.
@@ -4530,7 +4558,7 @@ class _document_window(Gtk.Window):
     # Update TextView default margins and justification from the final paragraph so empty trailing lines align accurately.
     if len(self._model.paragraphs) > 0:
       _last_para = self._model.paragraphs[-1]  # Inspect trailing paragraph in document model.
-      _last_is_list = (_last_para.list_style != "none")
+      _last_is_list = (_last_para.list_style != "none")  # True when trailing paragraph is a list item.
       _last_left_px = max(
         0,
         _base_left_margin_px
@@ -4567,7 +4595,7 @@ class _document_window(Gtk.Window):
       self._ruler_bar.queue_draw()  # Redraw ruler markers to reflect active paragraph tab stops and indents.
 
     def _restore_scroll_and_cursor():
-      # Restore prior scroll offset first, then nudge only if the caret scrolled out of view.
+      #  Restore prior scroll offset first, then nudge only if the caret scrolled out of view.
       if _vadj is not None:
         _max_scroll = max(0.0, _vadj.get_upper() - _vadj.get_page_size())  # Clamp scroll within valid adjustment bounds.
         _vadj.set_value(max(0.0, min(_max_scroll, _saved_vscroll)))  # Restore pre-rebuild vertical scroll position.
@@ -4576,7 +4604,6 @@ class _document_window(Gtk.Window):
       return _done
 
     GLib.idle_add(_restore_scroll_and_cursor)  # Defer scroll restoration until layout settles.
-    _result = None
     return _result
 
   def _sync_toolbar_to_cursor(self):
@@ -6384,137 +6411,89 @@ class _document_window(Gtk.Window):
       return _result
 
     def _create_paragraph_entries(_context, _paragraph_index, _content_width):
-      # Measure Pango layouts using Gtk.TextView's 96-DPI context so line wraps match 100%.
-      _paragraph_item = self._model.paragraphs[_paragraph_index]
-      _marker_raw = self._model._format_list_marker(_paragraph_index)
-      _marker_label = _marker_raw.rstrip(u"\t")  # Strip trailing tab; marker is positioned explicitly.
-      _is_list = _paragraph_item.list_style != "none" and len(_marker_label) > 0
-      _pixels_per_twip = 96.0 / 1440.0  # Screen resolution conversion (96 DPI / 1440 twips per inch).
+      #  Measure Pango layouts using Gtk.TextView's exact 96-DPI context, marker prefix, and _build_tabs array.
+      _result = None  # Initialize single-exit return value.
+      _paragraph_item = self._model.paragraphs[_paragraph_index]  # Fetch target paragraph from document model.
+      _marker_raw = self._model._format_list_marker(_paragraph_index)  # Build bullet or sequence marker with trailing tab.
+      _marker_label = _marker_raw.rstrip(u"\t")  # Extract visible bullet or numeral without trailing tab.
+      _is_list = (_paragraph_item.list_style != "none" and len(_marker_label) > 0)  # True for active list items.
+      _pixels_per_twip = 96.0 / 1440.0  # Convert twips (1440 per inch) to 96-DPI screen pixels.
       _pt_per_px = 72.0 / 96.0  # Scale factor from 96-DPI screen pixels to 72-DPI print points.
-      _default_tab_pt = 36.0  # Standard 0.5-inch tab interval in 72-DPI points.
-      _half_tab_pt = 18.0  # Standard 0.25-inch list marker inset in 72-DPI points.
-      _default_tab_px = 48  # Standard 0.5-inch tab interval in 96-DPI pixels.
+      _hanging_px = int(round(360.0 * _pixels_per_twip))  # Standard 0.25-inch (24 px) hanging list marker offset.
 
-      # Compute exact 96-DPI pixel wrap width matching Gtk.TextView's margins and indents.
-      _sheet_width_px = max(200, int(round(self._model.paper_width * _pixels_per_twip)))
-      _left_margin_px = max(0, int(round(self._model.margin_left * _pixels_per_twip)))
-      _right_margin_px = max(0, int(round(self._model.margin_right * _pixels_per_twip)))
+      # Compute exact 96-DPI pixel wrap width and margins matching _sync_view_from_model.
+      _sheet_width_px = max(200, int(round(self._model.paper_width * _pixels_per_twip)))  # Sheet width in pixels.
+      _left_margin_px = max(0, int(round(self._model.margin_left * _pixels_per_twip)))  # Printable left margin in pixels.
+      _right_margin_px = max(0, int(round(self._model.margin_right * _pixels_per_twip)))  # Printable right margin in pixels.
       _list_left_twips = 720 if _is_list else 0  # Lists reserve 0.5 inches (720 twips) for the marker column.
-      _base_left_px = int(round((_list_left_twips + _paragraph_item.left_indent) * _pixels_per_twip))
-      _right_indent_px = int(round(max(0, getattr(_paragraph_item, "right_indent", 0)) * _pixels_per_twip))
+      _base_left_px = int(round((_list_left_twips + _paragraph_item.left_indent) * _pixels_per_twip))  # Body X in px.
+      _right_indent_px = int(round(max(0, getattr(_paragraph_item, "right_indent", 0)) * _pixels_per_twip))  # Right indent.
       _usable_width_px = max(
         1, _sheet_width_px - (_left_margin_px + _base_left_px) - (_right_margin_px + _right_indent_px)
-      )
+      )  # Exact wrap width in 96-DPI pixels matching Gtk.TextView.
 
-      # Convert page margin and paragraph indents into 72-DPI page coordinates and 96-DPI line-1 indent.
-      _left_margin_points = float(_left_margin_px) * _pt_per_px
-      _user_left_points = float(_paragraph_item.left_indent) / 20.0
-      _user_first_points = float(_paragraph_item.first_indent) / 20.0
-      _target_offset = float(_base_left_px) * _pt_per_px
-      _base_left_points = max(0.0, _left_margin_points + _target_offset)
-      _line1_indent_px = int(round(_paragraph_item.first_indent * _pixels_per_twip))
-      _line1_indent_pt = float(_line1_indent_px) * _pt_per_px
+      _left_margin_points = float(_left_margin_px) * _pt_per_px  # Printable left margin in 72-DPI points.
+      _base_left_points = max(0.0, _left_margin_points + (float(_base_left_px) * _pt_per_px))  # Body X in 72-DPI points.
+      _user_first_px = int(round(float(_paragraph_item.first_indent) * _pixels_per_twip))  # Signed first-line indent.
+      _line1_indent_px = (-_hanging_px + _user_first_px) if _is_list else _user_first_px  # Match Gtk.TextView indent.
 
-      # Create separate marker layout and snap line 1 to the next 0.5-inch grid stop on collision.
-      _marker_entry = None
+      # Build styled marker markup and measure its exact pixel width for _build_tabs when _is_list is True.
+      _marker_width_px = 0  # Track rendered pixel width of visible bullet or numeral.
+      _markup_chunks = []  # Collect Pango span markup strings across marker and body runs.
       if _is_list:
-        _marker_layout = self._textview.create_pango_layout("")
-        _explicit_marker = getattr(_paragraph_item, "list_marker_style", None)
+        _explicit_marker = getattr(_paragraph_item, "list_marker_style", None)  # Fetch optional explicit marker style.
         if _explicit_marker is not None:
           _base_marker_run = _explicit_marker  # Prefer explicit marker formatting stored on the paragraph.
         elif _paragraph_item.runs:
-          _base_marker_run = _paragraph_item.runs[0]  # Fall back to the first run's font and size.
+          _base_marker_run = _paragraph_item.runs[0]  # Fall back to first text run's font and size.
         else:
-          _base_marker_run = self._model._style_at(_paragraph_index, 0)
-        _marker_run = _base_marker_run._clone(_base_marker_run.text)
-        _marker_run.underline = False  # Never underline, strike through, hide, or super/sub list markers.
-        _marker_run.strike = False
-        _marker_run.hidden = False
-        _marker_run.script = "normal"
-        _marker_layout.set_markup(_build_run_markup(_marker_run, _marker_label, False))
-        _marker_left_points = max(
-          0.0, _left_margin_points + _half_tab_pt + _user_left_points + _user_first_points
-        )
-        _, _marker_logical = _marker_layout.get_extents()
-        _marker_width_pt = (float(_marker_logical.width) / float(Pango.SCALE)) * _pt_per_px
-        _marker_right_offset = (_marker_left_points - _left_margin_points) + _marker_width_pt
-        if _marker_right_offset >= (_target_offset + _line1_indent_pt):
-          # Advance line 1 to the next 0.5-inch ruler grid stop just like Gtk.TextView's tab stop.
-          _snapped_line1_offset = (int(_marker_right_offset // _default_tab_pt) + 1) * _default_tab_pt
-          _line1_indent_pt = _snapped_line1_offset - _target_offset
-          _line1_indent_px = int(round(_line1_indent_pt / _pt_per_px))
-        _marker_entry = (_marker_layout, _marker_left_points)
+          _base_marker_run = self._model._style_at(_paragraph_index, 0)  # Fall back to active style on empty lines.
+        _marker_run = _base_marker_run._clone(_base_marker_run.text)  # Clone style before clearing text decorations.
+        _marker_run.underline = False  # Never underline list markers.
+        _marker_run.strike = False  # Never strike through list markers.
+        _marker_run.hidden = False  # Keep list markers visible.
+        _marker_run.script = "normal"  # Keep list markers on normal baseline.
 
-      # Configure paragraph layout at 96 DPI with matching wrap width, line spacing, indent, and tabs.
-      _layout = self._textview.create_pango_layout("")
-      _layout.set_wrap(Pango.WrapMode.WORD_CHAR)
-      _layout.set_width(_usable_width_px * Pango.SCALE)
+        _measure_layout = self._textview.create_pango_layout("")  # Measure visible marker width at 96 DPI.
+        _measure_layout.set_markup(_build_run_markup(_marker_run, _marker_label, False))  # Format marker glyph only.
+        _, _marker_logical = _measure_layout.get_extents()  # Query logical bounding box in Pango units.
+        _marker_width_px = int(round(float(_marker_logical.width) / float(Pango.SCALE)))  # Convert width to pixels.
+        _markup_chunks.append(_build_run_markup(_marker_run, _marker_raw, False))  # Prepend marker + tab to paragraph.
 
-      # Apply extra inter-line spacing matching Gtk.TextView's pixels-inside-wrap calculation.
+      # Configure paragraph layout at 96 DPI using the shared _build_tabs method so every stop matches Gtk.TextView.
+      _layout = self._textview.create_pango_layout("")  # Use editor 96-DPI context so line wraps match 100%.
+      _layout.set_wrap(Pango.WrapMode.WORD_CHAR)  # Match Gtk.TextView word-then-character wrapping.
+      _layout.set_width(_usable_width_px * Pango.SCALE)  # Set exact 96-DPI pixel wrap width.
+
       _base_pt = max([_run.size for _run in _paragraph_item.runs]) if _paragraph_item.runs else float(self._model.default_size)
-      _line_mult = max(1.0, float(getattr(_paragraph_item, "line_spacing", 240)) / 240.0)
-      _extra_leading_px = int(round((_line_mult - 1.0) * _base_pt * (96.0 / 72.0)))
-      _layout.set_spacing(max(0, _extra_leading_px) * Pango.SCALE)
+      _line_mult = max(1.0, float(getattr(_paragraph_item, "line_spacing", 240)) / 240.0)  # Line spacing multiplier.
+      _extra_leading_px = int(round((_line_mult - 1.0) * _base_pt * (96.0 / 72.0)))  # Extra inter-line pixels.
+      _layout.set_spacing(max(0, _extra_leading_px) * Pango.SCALE)  # Apply inter-line spacing in Pango units.
 
       _alignment_map = {
-        "left": Pango.Alignment.LEFT,
-        "center": Pango.Alignment.CENTER,
-        "right": Pango.Alignment.RIGHT,
-        "justify": Pango.Alignment.LEFT
+        "left": Pango.Alignment.LEFT,  # Map left justification to Pango.Alignment.LEFT.
+        "center": Pango.Alignment.CENTER,  # Map center justification to Pango.Alignment.CENTER.
+        "right": Pango.Alignment.RIGHT,  # Map right justification to Pango.Alignment.RIGHT.
+        "justify": Pango.Alignment.LEFT  # Use left alignment paired with set_justify(True) for full justification.
       }
-      _layout.set_alignment(_alignment_map.get(_paragraph_item.align, Pango.Alignment.LEFT))
-      _layout.set_justify(_paragraph_item.align == "justify")
+      _layout.set_alignment(_alignment_map.get(_paragraph_item.align, Pango.Alignment.LEFT))  # Set paragraph alignment.
+      _layout.set_justify(_paragraph_item.align == "justify")  # Enable full justification when requested.
       if _line1_indent_px != 0:
-        _layout.set_indent(_line1_indent_px * Pango.SCALE)  # Apply first-line indent in 96-DPI Pango units.
+        _layout.set_indent(_line1_indent_px * Pango.SCALE)  # Apply hanging list or first-line indent in Pango units.
+      _layout.set_tabs(self._build_tabs(_paragraph_item, _is_list, 96.0, _marker_width_px))  # Reuse shared tab builder.
 
-      # Build 96-DPI tab array relative to line 1's left start so tabs match Gtk.TextView.
-      _tab_align_map = {
-        "left": Pango.TabAlign.LEFT,
-        "center": getattr(Pango.TabAlign, "CENTER", Pango.TabAlign.LEFT),
-        "right": getattr(Pango.TabAlign, "RIGHT", Pango.TabAlign.LEFT),
-        "decimal": getattr(Pango.TabAlign, "DECIMAL", Pango.TabAlign.LEFT)
-      }
-      _line_origin_px = _base_left_px + _line1_indent_px
-      _print_stops = []
-      _last_tab_px = 0
-      for _stop_twips, _stop_align in getattr(_paragraph_item, "tab_stops", []):
-        _rel_px = int(round(float(_stop_twips) * _pixels_per_twip)) - _line_origin_px
-        if _rel_px > 0:
-          _print_stops.append((_tab_align_map.get(_stop_align, Pango.TabAlign.LEFT), _rel_px))
-          _last_tab_px = max(_last_tab_px, _rel_px)
-
-      # Pad with 16 default 0.5-inch (48 px) tab stops past the final custom stop.
-      _abs_cursor_px = _line_origin_px + _last_tab_px
-      _next_grid_px = ((_abs_cursor_px // _default_tab_px) + 1) * _default_tab_px
-      _pad_idx = 0
-      while _pad_idx < 16:
-        _rel_grid_px = _next_grid_px - _line_origin_px
-        if _rel_grid_px > 0:
-          _print_stops.append((Pango.TabAlign.LEFT, _rel_grid_px))
-          _pad_idx += 1
-        _next_grid_px += _default_tab_px
-      _tab_array = Pango.TabArray.new(len(_print_stops), True)
-      for _tab_index, (_pango_align, _stop_px) in enumerate(_print_stops):
-        _tab_array.set_tab(_tab_index, _pango_align, _stop_px)
-      _layout.set_tabs(_tab_array)
-
-      # Build Pango markup across all runs (or a zero-width space to preserve empty paragraph height).
-      _markup_chunks = []
+      # Append body text runs (or zero-width space on empty non-list lines to preserve line height).
       if _paragraph_item.runs:
         for _run in _paragraph_item.runs:
           if len(_run.text) > 0:
-            _markup_chunks.append(_build_run_markup(_run, _run.text, True))
+            _markup_chunks.append(_build_run_markup(_run, _run.text, True))  # Format non-empty run span.
       if not _markup_chunks:
-        _empty_run = self._model._style_at(_paragraph_index, 0)
-        _markup_chunks.append(_build_run_markup(_empty_run, u"\u200b", False))
-      _layout.set_markup(u"".join(_markup_chunks))
+        _empty_run = self._model._style_at(_paragraph_index, 0)  # Resolve active style for empty line height.
+        _markup_chunks.append(_build_run_markup(_empty_run, u"\u200b", False))  # Preserve empty line height.
+      _layout.set_markup(u"".join(_markup_chunks))  # Set combined Pango markup on paragraph layout.
 
-      # Return body layout plus drawing entries (marker first if list, then body).
-      _entries = [(_layout, _base_left_points)]
-      if _marker_entry is not None:
-        _entries.insert(0, _marker_entry)
-
-      _result = (_layout, _entries)
+      _entries = [(_layout, _base_left_points)]  # Single unified layout per paragraph matching Gtk.TextView.
+      _result = (_layout, _entries)  # Package body layout and drawing entries tuple.
       return _result
 
     def _begin_print(_print_operation, _context):

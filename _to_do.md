@@ -224,6 +224,8 @@ Shall we start with the next steps on the to do list (or let me know if you spot
 * **Open File**
   * [X] Opens a new window if the filename specified on the command line doesn't exist but does create it until it is saved
 
+* **Bug Fix:**
+  * [X] Fixed tab-stop alignment in list items across `Gtk.TextView` and Print Preview by measuring list marker widths (`_build_tabs`) so wide markers (e.g., `vii.`, `viii.`) snap cleanly without consuming user tab stops, and unifying Print Preview list layout with `_build_tabs`.
 
 
 ## To Do
