@@ -240,6 +240,12 @@ Shall we start with the next steps on the to do list (or let me know if you spot
 * **Reset Font Attributes:**
   * [X] Added `Ctrl+Space` (`_clear_character_formatting`) to reset direct character formatting back to each selected paragraph's base style.
 
+* **Nested Tables:**
+  * [X] Can parse tables allowing tables to be read as tab delimited fields.
+
+* **Bug Fix:**
+  * [X] Automatically add new tab stops if a new position is defined and the user clicks on OK
+  * [X] Allow tab stops to be set every 1/16" (makes it easier to layout tabulated data).
 
 
 ## To Do
