@@ -124,13 +124,19 @@
 #                    - Fixed tab stop alignment in list items -MT
 #  28 Dec 26         - Improved compliance with RTF standards used by other
 #                      word processors - MT
-#             (0072) - Added support for hidden text - MT
+#                    - Added support for hidden text - MT
 #                    - Updated ruler bar to include markers left, right and
 #                      first line indentation - MT
 #                    - Replaced  buttons on the print preview window with a
 #                      toolbar - MT
 #                    - Added 'Ctrl+Space' to reset any font attributes - MT
 #                    - Tweaked print preview toolbar layout - MT
+#                    - Skip embedded picture, field-instruction, and object
+#                      groups  when loading RTF files to prevent hangs  and
+#                      format tables using tabs and line breaks - MT
+#                    - Automatically add new tab stops if a new position is
+#                      defined and the user clicks on OK - MT
+#             (0079) - Allow tab stops to be positioned every 1/16" - MT
 #
 #  To Do:            - Support for tables, images and headers/footers.
 #                    - Add multi document interface.
@@ -147,7 +153,7 @@ import re
 import gi
 
 NAME = "py-pad"
-VERSION = "0.11.0076"
+VERSION = "0.11.0079"
 DATE = "28 Dec 26"
 AUTHOR = "MT"
 
@@ -1567,14 +1573,14 @@ class _document_window(Gtk.Window):
     return _result
 
   def _apply_rtf_word(self, _word, _param, _state, _font_map, _color_map, _style_map=None, _ls_map=None):
-    #  Update active RTF parser state, page geometry, stylesheet/list index, tab stops, or emit paragraphs.
-    _val = int(_param) if _param is not None else None
-    if _word == "par":
-      _state["in_header"] = False
-      _para_extra_parts = []
-      _para_extra = _state.get("para_extra", {})
+    # Update active RTF parser state, page geometry, stylesheet/list index, tab stops, or emit paragraphs.
+    _val = int(_param) if _param is not None else None  # Parse optional signed integer control parameter.
+    if _word in ("par", "row"):
+      _state["in_header"] = False  # Transition out of RTF header phase on paragraph or table-row end.
+      _para_extra_parts = []  # Reconstruct preserved paragraph-level control words.
+      _para_extra = _state.get("para_extra", {})  # Read preserved paragraph tags from active state.
       for _tag_name in sorted(_para_extra.keys()):
-        _tag_param = _para_extra[_tag_name]
+        _tag_param = _para_extra[_tag_name]  # Fetch optional parameter for preserved paragraph tag.
         _para_extra_parts.append("\\" + _tag_name + (_tag_param if _tag_param is not None else ""))
       self._model.paragraphs.append(
         _paragraph(
@@ -1585,41 +1591,41 @@ class _document_window(Gtk.Window):
           False, bool(_state.get("keep", False)), bool(_state.get("keep_next", False)),
           list(_state.get("tab_stops", [])), _state.get("style_name", None)
         )
-      )
-    elif _word == "tab":
-      _state["in_header"] = False
-      self._append_rtf_char(u"\t", _state)
+      )  # Append a new paragraph inheriting active geometry, spacing, tab stops, and style.
+    elif _word in ("tab", "cell"):
+      _state["in_header"] = False  # Transition out of RTF header phase on tab or table-cell boundary.
+      self._append_rtf_char(u"\t", _state)  # Emit tab separator for \tab and between \cell columns.
     elif _word == "u" and _val is not None:
-      _state["in_header"] = False
-      _code = _val + 65536 if _val < 0 else _val
+      _state["in_header"] = False  # Transition out of RTF header phase on Unicode character escape.
+      _code = _val + 65536 if _val < 0 else _val  # Convert signed 16-bit RTF \uN value to unsigned code point.
       if 0 <= _code <= sys.maxunicode and not (0xD800 <= _code <= 0xDFFF):
-        _uni_char = _unichr(_code)
+        _uni_char = _unichr(_code)  # Decode valid Unicode scalar value.
       else:
-        _uni_char = u"\ufffd"
-      self._append_rtf_char(_uni_char, _state)
-      _state["skip_chars"] = _state.get("uc", 1)
+        _uni_char = u"\ufffd"  # Substitute Unicode replacement character for invalid code points.
+      self._append_rtf_char(_uni_char, _state)  # Append decoded Unicode character to active paragraph.
+      _state["skip_chars"] = _state.get("uc", 1)  # Skip following ANSI fallback characters per \ucN.
     elif _word == "uc" and _val is not None:
-      _state["uc"] = max(0, _val)
+      _state["uc"] = max(0, _val)  # Update count of ANSI fallback characters skipped after \uN.
       if _state.get("in_header", False):
-        _header_extra = _state.setdefault("header_extra", {})
+        _header_extra = _state.setdefault("header_extra", {})  # Preserve header-level \ucN declaration.
         _header_extra[_word] = _param
     elif _word == "pard":
-      _state["in_header"] = False
-      _state["style_name"] = None
-      _state["align"] = "left"
-      _state["left_indent"] = 0
-      _state["first_indent"] = 0
-      _state["right_indent"] = 0
-      _state["space_before"] = 0
-      _state["space_after"] = 0
-      _state["line_spacing"] = 240
-      _state["page_break_before"] = False
-      _state["keep"] = False
-      _state["keep_next"] = False
-      _state["tab_stops"] = []
-      _state["next_tab_align"] = "left"
-      _state["para_extra"] = {}
-      _para = self._model.paragraphs[-1]
+      _state["in_header"] = False  # Exit header phase on paragraph property reset.
+      _state["style_name"] = None  # Clear active named style on \pard reset.
+      _state["align"] = "left"  # Reset justification to left.
+      _state["left_indent"] = 0  # Reset left indentation to 0 twips.
+      _state["first_indent"] = 0  # Reset first-line indentation to 0 twips.
+      _state["right_indent"] = 0  # Reset right indentation to 0 twips.
+      _state["space_before"] = 0  # Reset space-before to 0 twips.
+      _state["space_after"] = 0  # Reset space-after to 0 twips.
+      _state["line_spacing"] = 240  # Reset line spacing to single (240 twips).
+      _state["page_break_before"] = False  # Reset page-break-before flag.
+      _state["keep"] = False  # Reset keep-lines-together flag.
+      _state["keep_next"] = False  # Reset keep-with-next flag.
+      _state["tab_stops"] = []  # Clear custom tab stops.
+      _state["next_tab_align"] = "left"  # Reset pending tab stop alignment to left.
+      _state["para_extra"] = {}  # Clear preserved paragraph-level tags.
+      _para = self._model.paragraphs[-1]  # Apply reset defaults to the active paragraph in the model.
       _para.style_name = None
       _para.align = "left"
       _para.left_indent = 0
@@ -1633,24 +1639,24 @@ class _document_window(Gtk.Window):
       _para.keep_next = False
       _para.tab_stops = []
     elif _word == "ls" and _val is not None and _val > 0:
-      _state["in_header"] = False
+      _state["in_header"] = False  # Exit header phase on list override reference.
       if _ls_map is not None and _val in _ls_map:
-        _para = self._model.paragraphs[-1]
-        _ls_style, _ls_start, _ls_marker = _ls_map[_val]
+        _para = self._model.paragraphs[-1]  # Target active paragraph for RTF 1.5+ list formatting.
+        _ls_style, _ls_start, _ls_marker = _ls_map[_val]  # Unpack resolved list style, start, and marker style.
         _para.list_style = _ls_style
         _para.list_start = _ls_start
         if _ls_marker is not None:
-          _para.list_marker_style = _ls_marker._clone(u"")
-        _para.left_indent = max(-720, int(_state.get("left_indent", 720)) - 720)
-        _para.first_indent = int(_state.get("first_indent", -360)) + 360
+          _para.list_marker_style = _ls_marker._clone(u"")  # Clone explicit list marker style template.
+        _para.left_indent = max(-720, int(_state.get("left_indent", 720)) - 720)  # Adjust for 720-twip list column.
+        _para.first_indent = int(_state.get("first_indent", -360)) + 360  # Adjust for 360-twip hanging marker.
     elif _word == "s" and _val is not None:
-      _state["in_header"] = False
-      _resolved_style = _style_map.get(_val, None) if _style_map is not None else None
-      _state["style_name"] = _resolved_style
-      _para = self._model.paragraphs[-1]
+      _state["in_header"] = False  # Exit header phase on paragraph style reference.
+      _resolved_style = _style_map.get(_val, None) if _style_map is not None else None  # Resolve style name.
+      _state["style_name"] = _resolved_style  # Record active style name in parser state.
+      _para = self._model.paragraphs[-1]  # Apply style properties to current paragraph.
       _para.style_name = _resolved_style
       if _resolved_style is not None:
-        _matched_props = None
+        _matched_props = None  # Search model styles for matching style definition dictionary.
         _s_idx = 0
         while _s_idx < len(self._model.styles) and _matched_props is None:
           if self._model.styles[_s_idx][0] == _resolved_style:
@@ -1679,142 +1685,142 @@ class _document_window(Gtk.Window):
           _para.list_style = _matched_props.get("list_style", "none")
           _para.tab_stops = list(_state["tab_stops"])
     elif _word == "plain":
-      _state["font"] = self._model.default_font
-      _state["size"] = self._model.default_size
-      _state["bold"] = False
-      _state["italic"] = False
-      _state["underline"] = False
-      _state["strike"] = False
-      _state["hidden"] = False
-      _state["rgba"] = None
-      _state["script"] = "normal"
-      _state["extra_tags"] = {}
+      _state["font"] = self._model.default_font  # Reset font family to document default.
+      _state["size"] = self._model.default_size  # Reset font size to document default.
+      _state["bold"] = False  # Clear bold attribute.
+      _state["italic"] = False  # Clear italic attribute.
+      _state["underline"] = False  # Clear underline attribute.
+      _state["strike"] = False  # Clear strikethrough attribute.
+      _state["hidden"] = False  # Clear hidden text attribute.
+      _state["rgba"] = None  # Reset foreground colour to automatic default.
+      _state["script"] = "normal"  # Reset superscript/subscript state to normal baseline.
+      _state["extra_tags"] = {}  # Clear preserved inline extra control words.
     elif _word == "paperw" and _val is not None and _val > 0:
-      self._model.paper_width = _val
+      self._model.paper_width = _val  # Set document paper width in twips.
     elif _word == "paperh" and _val is not None and _val > 0:
-      self._model.paper_height = _val
+      self._model.paper_height = _val  # Set document paper height in twips.
     elif _word == "lndscpsxn":
       if self._model.paper_width < self._model.paper_height:
         self._model.paper_width, self._model.paper_height = self._model.paper_height, self._model.paper_width
     elif _word == "margl" and _val is not None and _val >= 0:
-      self._model.margin_left = _val
+      self._model.margin_left = _val  # Set left page margin in twips.
     elif _word == "margr" and _val is not None and _val >= 0:
-      self._model.margin_right = _val
+      self._model.margin_right = _val  # Set right page margin in twips.
     elif _word == "margt" and _val is not None and _val >= 0:
-      self._model.margin_top = _val
+      self._model.margin_top = _val  # Set top page margin in twips.
     elif _word == "margb" and _val is not None and _val >= 0:
-      self._model.margin_bottom = _val
+      self._model.margin_bottom = _val  # Set bottom page margin in twips.
     elif _word in ("ql", "qc", "qr", "qj"):
-      _state["in_header"] = False
+      _state["in_header"] = False  # Exit header phase on paragraph justification tag.
       _state["align"] = {"ql": "left", "qc": "center", "qr": "right", "qj": "justify"}[_word]
-      self._model.paragraphs[-1].align = _state["align"]
+      self._model.paragraphs[-1].align = _state["align"]  # Update active paragraph alignment.
     elif _word in ("tqc", "tqr", "tqdec"):
-      _state["in_header"] = False
+      _state["in_header"] = False  # Exit header phase on tab stop alignment modifier.
       _state["next_tab_align"] = {"tqc": "center", "tqr": "right", "tqdec": "decimal"}[_word]
     elif _word == "tx" and _val is not None:
-      _state["in_header"] = False
-      _tab_align = _state.get("next_tab_align", "left")
-      _state["next_tab_align"] = "left"
+      _state["in_header"] = False  # Exit header phase on custom tab stop definition.
+      _tab_align = _state.get("next_tab_align", "left")  # Consume pending tab alignment modifier.
+      _state["next_tab_align"] = "left"  # Reset pending tab alignment to left for subsequent stops.
       _stops = [(_p, _a) for (_p, _a) in _state.get("tab_stops", []) if _p != max(0, _val)]
-      _stops.append((max(0, _val), _tab_align))
-      _stops.sort(key=lambda _item: _item[0])
+      _stops.append((max(0, _val), _tab_align))  # Add custom tab stop at _val twips.
+      _stops.sort(key=lambda _item: _item[0])  # Keep custom tab stops sorted ascending by position.
       _state["tab_stops"] = _stops
       self._model.paragraphs[-1].tab_stops = list(_stops)
     elif _word == "li" and _val is not None:
-      _state["in_header"] = False
-      _state["left_indent"] = _val
+      _state["in_header"] = False  # Exit header phase on left indent tag.
+      _state["left_indent"] = _val  # Store raw RTF left indent in twips.
       _para = self._model.paragraphs[-1]
       if _para.list_style != "none":
-        _para.left_indent = max(-720, _val - 720)
+        _para.left_indent = max(-720, _val - 720)  # Subtract 720-twip default list indent offset.
       else:
-        _para.left_indent = max(0, _val)
+        _para.left_indent = max(0, _val)  # Clamp non-list left indent to non-negative twips.
     elif _word == "fi" and _val is not None:
-      _state["in_header"] = False
-      _state["first_indent"] = _val
+      _state["in_header"] = False  # Exit header phase on first-line indent tag.
+      _state["first_indent"] = _val  # Store signed RTF first-line indent in twips.
       _para = self._model.paragraphs[-1]
       if _para.list_style != "none":
-        _para.first_indent = _val + 360
+        _para.first_indent = _val + 360  # Add 360-twip hanging list marker offset.
       else:
-        _para.first_indent = _val
+        _para.first_indent = _val  # Store signed first-line indent directly.
     elif _word == "ri" and _val is not None:
-      _state["in_header"] = False
-      _state["right_indent"] = max(0, _val)
+      _state["in_header"] = False  # Exit header phase on right indent tag.
+      _state["right_indent"] = max(0, _val)  # Store right indent in twips.
       self._model.paragraphs[-1].right_indent = max(0, _val)
     elif _word == "sb" and _val is not None:
-      _state["in_header"] = False
-      _state["space_before"] = max(0, _val)
+      _state["in_header"] = False  # Exit header phase on space-before tag.
+      _state["space_before"] = max(0, _val)  # Store space-before in twips.
       self._model.paragraphs[-1].space_before = max(0, _val)
     elif _word == "sa" and _val is not None:
-      _state["in_header"] = False
-      _state["space_after"] = max(0, _val)
+      _state["in_header"] = False  # Exit header phase on space-after tag.
+      _state["space_after"] = max(0, _val)  # Store space-after in twips.
       self._model.paragraphs[-1].space_after = max(0, _val)
     elif _word == "sl" and _val is not None:
-      _state["in_header"] = False
-      _spacing_val = max(240, abs(_val))
+      _state["in_header"] = False  # Exit header phase on line-spacing tag.
+      _spacing_val = max(240, abs(_val))  # Clamp line spacing to at least single spacing (240 twips).
       _state["line_spacing"] = _spacing_val
       self._model.paragraphs[-1].line_spacing = _spacing_val
     elif _word == "slmult":
-      _state["in_header"] = False
+      _state["in_header"] = False  # Exit header phase on line-spacing multiplier flag.
     elif _word == "pagebb":
-      _state["in_header"] = False
-      _enabled = (_val != 0)
+      _state["in_header"] = False  # Exit header phase on page-break-before flag.
+      _enabled = (_val != 0)  # Enable unless explicitly turned off with \pagebb0.
       _state["page_break_before"] = _enabled
       self._model.paragraphs[-1].page_break_before = _enabled
     elif _word == "keep":
-      _state["in_header"] = False
-      _enabled = (_val != 0)
+      _state["in_header"] = False  # Exit header phase on keep-lines-together flag.
+      _enabled = (_val != 0)  # Enable unless explicitly turned off with \keep0.
       _state["keep"] = _enabled
       self._model.paragraphs[-1].keep = _enabled
     elif _word == "keepn":
-      _state["in_header"] = False
-      _enabled = (_val != 0)
+      _state["in_header"] = False  # Exit header phase on keep-with-next flag.
+      _enabled = (_val != 0)  # Enable unless explicitly turned off with \keepn0.
       _state["keep_next"] = _enabled
       self._model.paragraphs[-1].keep_next = _enabled
     elif _word == "b":
-      _state["bold"] = (_val != 0)
+      _state["bold"] = (_val != 0)  # Toggle bold weight on \b or off on \b0.
     elif _word == "i":
-      _state["italic"] = (_val != 0)
+      _state["italic"] = (_val != 0)  # Toggle italic slant on \i or off on \i0.
     elif _word == "ul":
-      _state["underline"] = (_val != 0)
+      _state["underline"] = (_val != 0)  # Toggle underline decoration on \ul or off on \ul0.
     elif _word == "ulnone":
-      _state["underline"] = False
+      _state["underline"] = False  # Explicitly disable underline decoration.
     elif _word == "strike":
-      _state["strike"] = (_val != 0)
+      _state["strike"] = (_val != 0)  # Toggle strikethrough decoration on \strike or off on \strike0.
     elif _word == "v":
-      _state["hidden"] = (_val != 0)
+      _state["hidden"] = (_val != 0)  # Toggle hidden text flag on \v or off on \v0.
     elif _word == "super":
-      _state["script"] = "normal" if _val == 0 else "super"
+      _state["script"] = "normal" if _val == 0 else "super"  # Enable superscript or revert on \super0.
     elif _word == "sub":
-      _state["script"] = "normal" if _val == 0 else "sub"
+      _state["script"] = "normal" if _val == 0 else "sub"  # Enable subscript or revert on \sub0.
     elif _word == "nosupersub":
-      _state["script"] = "normal"
+      _state["script"] = "normal"  # Reset superscript/subscript mode to normal baseline.
     elif _word == "f" and _val is not None:
-      _state["font"] = _font_map.get(_val, self._model.default_font)
+      _state["font"] = _font_map.get(_val, self._model.default_font)  # Resolve font family from \fonttbl.
     elif _word == "fs" and _val is not None:
-      _state["size"] = max(1.0, _val / 2.0)
+      _state["size"] = max(1.0, _val / 2.0)  # Convert RTF half-points to point size.
     elif _word == "cf" and _val is not None:
-      _state["rgba"] = _color_map.get(_val, None)
+      _state["rgba"] = _color_map.get(_val, None)  # Resolve foreground RGBA colour from \colortbl.
     elif _word in ("widowctrl", "nowidowctrl"):
-      _para_extra = _state.setdefault("para_extra", {})
+      _para_extra = _state.setdefault("para_extra", {})  # Preserve widow/orphan control tags per paragraph.
       if _param == "0" and _word == "widowctrl":
         _para_extra.pop(_word, None)
       else:
         _para_extra[_word] = _param
     elif _word in ("deflang", "deflangfe", "viewkind", "viewscale"):
       if _state.get("in_header", False):
-        _header_extra = _state.setdefault("header_extra", {})
+        _header_extra = _state.setdefault("header_extra", {})  # Preserve document header view/language settings.
         _header_extra[_word] = _param
     elif not _state.get("in_header", False) and _word not in (
       "rtf", "ansi", "ansicpg", "deff", "page", "ilvl",
-      "sect", "sectd", "trowd", "cell", "row", "intbl", "itap",
+      "sect", "sectd", "trowd", "intbl", "itap",
       "highlight", "cb", "chshdng", "chcbpat"
     ):
-      _extra_tags = _state.setdefault("extra_tags", {})
+      _extra_tags = _state.setdefault("extra_tags", {})  # Preserve unrecognized inline RTF control words.
       if _param == "0":
         _extra_tags.pop(_word, None)
       else:
         _extra_tags[_word] = _param
-    _result = None
+    _result = None  # Assign single-exit return value.
     return _result
 
   def _apply_selected_char_attrs(self, **_attrs):
@@ -3505,11 +3511,11 @@ class _document_window(Gtk.Window):
     return _result
 
   def _deserialize_rtf(self, _rtf_text):
-    #  Parse RTF text, tables, LibreOffice/Word lists, indentation, and formatting into the document model.
+    # Parse RTF text, tables, lists, indentation, and formatting into the document model.
     if isinstance(_rtf_text, bytes):
-      _rtf_text = _rtf_text.decode("latin-1", "replace")
-    self._model._clear()
-    self._model.paragraphs = [_paragraph(_style_name=None)]
+      _rtf_text = _rtf_text.decode("latin-1", "replace")  # Decode raw RTF bytes using single-byte Latin-1 mapping.
+    self._model._clear()  # Reset document model, geometry, and styles before parsing.
+    self._model.paragraphs = [_paragraph(_style_name=None)]  # Start with an unstyled initial paragraph.
     _state = {
       "font": self._model.default_font, "size": self._model.default_size,
       "bold": False, "italic": False, "underline": False, "strike": False,
@@ -3517,159 +3523,161 @@ class _document_window(Gtk.Window):
       "script": "normal", "align": "left", "left_indent": 0, "first_indent": 0,
       "style_name": None,
       "in_header": True, "skip_chars": 0, "uc": 1, "extra_tags": {}, "para_extra": {}, "header_extra": {}
-    }
-    _stack = []
-    _font_map = {}
-    _color_map = {}
-    _style_map = {}
-    _ls_map = {}
-    _list_table_body = ""
-    _override_table_body = ""
-    _header_groups = []
-    _length = len(_rtf_text)
-    _index = 0
+    }  # Track active character and paragraph state across nested brace groups.
+    _stack = []  # Stack of saved _state dictionaries for nested RTF brace groups.
+    _font_map = {}  # Map RTF \fN font indices to font family names.
+    _color_map = {}  # Map RTF \cfN colour indices to RGBA tuples.
+    _style_map = {}  # Map RTF \sN stylesheet indices to style names.
+    _ls_map = {}  # Map RTF \lsN list override indices to (list_style, list_start, marker_style).
+    _list_table_body = ""  # Raw \listtable group body if encountered before \fonttbl or \colortbl.
+    _override_table_body = ""  # Raw \listoverridetable group body for deferred list resolution.
+    _header_groups = []  # Preserved unknown header destination groups for round-trip fidelity.
+    _length = len(_rtf_text)  # Total character length of the input RTF stream.
+    _index = 0  # Current character cursor within _rtf_text.
     while _index < _length:
-      _char = _rtf_text[_index]
+      _char = _rtf_text[_index]  # Inspect current character at parser cursor.
       if _char == "{":
-        _sub_end = self._find_rtf_group_end(_rtf_text, _index)
-        _group_body = _rtf_text[_index + 1:_sub_end]
-        _stripped = _group_body.lstrip()
+        _sub_end = self._find_rtf_group_end(_rtf_text, _index)  # Locate matching closing brace for this group.
+        _group_body = _rtf_text[_index + 1:_sub_end]  # Extract inner group text without outer braces.
+        _stripped = _group_body.lstrip()  # Trim leading whitespace to identify destination control words.
         if _stripped.startswith("\\fonttbl"):
-          _font_map = self._parse_rtf_font_table(_group_body)
+          _font_map = self._parse_rtf_font_table(_group_body)  # Parse document font table entries.
           if _list_table_body or _override_table_body:
             _ls_map = self._parse_rtf_list_tables(_list_table_body, _override_table_body, _font_map, _color_map)
-          _index = _sub_end + 1
+          _index = _sub_end + 1  # Advance cursor past the closing brace of \fonttbl.
         elif _stripped.startswith("\\colortbl"):
-          _color_map = self._parse_rtf_color_table(_group_body)
+          _color_map = self._parse_rtf_color_table(_group_body)  # Parse document colour table entries.
           if _list_table_body or _override_table_body:
             _ls_map = self._parse_rtf_list_tables(_list_table_body, _override_table_body, _font_map, _color_map)
-          _index = _sub_end + 1
+          _index = _sub_end + 1  # Advance cursor past the closing brace of \colortbl.
         elif _stripped.startswith("\\stylesheet"):
-          _style_map = self._parse_rtf_stylesheet(_group_body, _font_map, _color_map)
-          _index = _sub_end + 1
+          _style_map = self._parse_rtf_stylesheet(_group_body, _font_map, _color_map)  # Parse document stylesheet.
+          _index = _sub_end + 1  # Advance cursor past the closing brace of \stylesheet.
         elif _stripped.startswith("\\*\\listtable") or _stripped.startswith("\\listtable"):
-          _list_table_body = _group_body
+          _list_table_body = _group_body  # Retain raw \listtable body for list override mapping.
           _ls_map = self._parse_rtf_list_tables(_list_table_body, _override_table_body, _font_map, _color_map)
-          _index = _sub_end + 1
+          _index = _sub_end + 1  # Advance cursor past the closing brace of \listtable.
         elif _stripped.startswith("\\*\\listoverridetable") or _stripped.startswith("\\listoverridetable"):
-          _override_table_body = _group_body
+          _override_table_body = _group_body  # Retain raw \listoverridetable body for list resolution.
           _ls_map = self._parse_rtf_list_tables(_list_table_body, _override_table_body, _font_map, _color_map)
-          _index = _sub_end + 1
+          _index = _sub_end + 1  # Advance cursor past the closing brace of \listoverridetable.
         elif _stripped.startswith("\\pntext"):
-          _para = self._model.paragraphs[-1]
+          _para = self._model.paragraphs[-1]  # Target active paragraph for legacy \pntext fallback.
           if _para.list_style == "none":
             _numbering_style, _numbering_start = self._infer_list_from_number_text(_group_body)
             if _numbering_style is not None:
-              _para.list_style, _para.list_start = _numbering_style, _numbering_start
+              _para.list_style, _para.list_start = _numbering_style, _numbering_start  # Apply inferred list format.
               if _state.get("left_indent", 0) == 0 and len(self._model.paragraphs) > 1:
                 if self._model.paragraphs[-2].list_style != "none":
-                  _state["left_indent"] = 720
-          _index = _sub_end + 1
+                  _state["left_indent"] = 720  # Default to 0.5-inch list indent when continuing a list block.
+          _index = _sub_end + 1  # Advance cursor past the closing brace of \pntext.
         elif _stripped.startswith("\\*\\pn") or _stripped.startswith("\\pn"):
           _numbering_info = self._parse_rtf_numbering_group(_group_body, _font_map, _color_map)
           if _numbering_info[0] is not None:
-            _para = self._model.paragraphs[-1]
+            _para = self._model.paragraphs[-1]  # Target active paragraph for \pn numbering metadata.
             if _para.list_style == "none":
-              _para.list_style, _para.list_start, _para.list_marker_style = _numbering_info
+              _para.list_style, _para.list_start, _para.list_marker_style = _numbering_info  # Apply \pn list info.
             elif _para.list_marker_style is None and _numbering_info[2] is not None:
-              _para.list_marker_style = _numbering_info[2]
-          _index = _sub_end + 1
+              _para.list_marker_style = _numbering_info[2]  # Preserve explicit marker font/colour styling.
+          _index = _sub_end + 1  # Advance cursor past the closing brace of \pn.
+        elif self._skip_group(_stripped):
+          _index = _sub_end + 1  # Skip non-text picture, metafile, field-instruction, or object destination group.
         elif _stripped.startswith("\\*\\") or _stripped.startswith("\\info"):
           if _state.get("in_header", False) and not _stripped.startswith("\\*\\generator"):
-            _header_groups.append(_rtf_text[_index:_sub_end + 1])
-          _index = _sub_end + 1
+            _header_groups.append(_rtf_text[_index:_sub_end + 1])  # Preserve document metadata groups in header.
+          _index = _sub_end + 1  # Advance cursor past the ignorable destination group.
         else:
-          _saved = dict(_state)
-          _saved["extra_tags"] = dict(_state.get("extra_tags", {}))
-          _saved["para_extra"] = dict(_state.get("para_extra", {}))
-          _stack.append(_saved)
-          _index += 1
+          _saved = dict(_state)  # Snapshot current parser state before entering nested group.
+          _saved["extra_tags"] = dict(_state.get("extra_tags", {}))  # Copy inline extra tags dictionary.
+          _saved["para_extra"] = dict(_state.get("para_extra", {}))  # Copy paragraph extra tags dictionary.
+          _stack.append(_saved)  # Push saved state onto group stack.
+          _index += 1  # Step inside opening brace.
       elif _char == "}":
         if len(_stack) > 0:
-          _restored = _stack.pop()
-          _restored["in_header"] = _state["in_header"]
-          _restored["header_extra"] = _state.get("header_extra", {})
-          _state = _restored
-        _index += 1
+          _restored = _stack.pop()  # Restore enclosing group formatting state on closing brace.
+          _restored["in_header"] = _state["in_header"]  # Keep header-phase transition monotonic across groups.
+          _restored["header_extra"] = _state.get("header_extra", {})  # Retain collected header tags.
+          _state = _restored  # Activate restored parser state.
+        _index += 1  # Advance past closing brace.
       elif _char == "\\":
-        _index += 1
+        _index += 1  # Step past the leading backslash character.
         if _index < _length:
-          _next = _rtf_text[_index]
+          _next = _rtf_text[_index]  # Inspect character immediately following the backslash.
           if _next in ("\\", "{", "}"):
             if _state.get("skip_chars", 0) > 0:
-              _state["skip_chars"] -= 1
+              _state["skip_chars"] -= 1  # Consume escaped character as Unicode fallback skip.
             else:
-              _state["in_header"] = False
-              self._append_rtf_char(_next, _state)
-            _index += 1
+              _state["in_header"] = False  # Exit header phase on literal escaped delimiter.
+              self._append_rtf_char(_next, _state)  # Emit literal backslash or brace character.
+            _index += 1  # Advance past escaped delimiter.
           elif _next == "'":
             if _index + 2 < _length:
-              _hex = _rtf_text[_index + 1:_index + 3]
+              _hex = _rtf_text[_index + 1:_index + 3]  # Extract two-digit hexadecimal CP1252 byte code.
               try:
-                _byte_val = int(_hex, 16)
+                _byte_val = int(_hex, 16)  # Parse hexadecimal byte value.
                 _decoded = bytes([_byte_val]).decode("cp1252") if str is not bytes else chr(_byte_val).decode("cp1252")
                 if _state.get("skip_chars", 0) > 0:
-                  _state["skip_chars"] -= 1
+                  _state["skip_chars"] -= 1  # Consume hex escape as Unicode fallback skip.
                 else:
-                  _state["in_header"] = False
-                  self._append_rtf_char(_decoded, _state)
+                  _state["in_header"] = False  # Exit header phase on decoded character.
+                  self._append_rtf_char(_decoded, _state)  # Emit decoded Windows-1252 character.
               except Exception:
-                pass
-              _index += 3
+                pass  # Ignore malformed two-digit hex escapes safely.
+              _index += 3  # Advance past apostrophe and two hex digits.
             else:
-              _index += 1
+              _index += 1  # Advance safely when truncated hex escape occurs at EOF.
           elif _next in ("\r", "\n"):
-            _index += 1
+            _index += 1  # Treat backslash followed by newline as an implicit line break ignorable.
           elif _next == "~":
-            _state["in_header"] = False
-            self._append_rtf_char(u"\u00a0", _state)
-            _index += 1
+            _state["in_header"] = False  # Exit header phase on non-breaking space control symbol.
+            self._append_rtf_char(u"\u00a0", _state)  # Emit Unicode non-breaking space (U+00A0).
+            _index += 1  # Advance past tilde symbol.
           elif _next == "-":
-            _index += 1
+            _index += 1  # Ignore optional soft-hyphen control symbol.
           elif _next == "_":
-            _state["in_header"] = False
-            self._append_rtf_char(u"\u2011", _state)
-            _index += 1
+            _state["in_header"] = False  # Exit header phase on non-breaking hyphen control symbol.
+            self._append_rtf_char(u"\u2011", _state)  # Emit Unicode non-breaking hyphen (U+2011).
+            _index += 1  # Advance past underscore symbol.
           elif _next.isalpha():
-            _word_start = _index
+            _word_start = _index  # Record start of ASCII control word name.
             while _index < _length and _rtf_text[_index].isalpha():
-              _index += 1
-            _word = _rtf_text[_word_start:_index]
-            _param_start = _index
+              _index += 1  # Scan contiguous ASCII letters forming the control word.
+            _word = _rtf_text[_word_start:_index]  # Extract control word identifier.
+            _param_start = _index  # Record start of optional signed integer parameter.
             if _index < _length and _rtf_text[_index] == "-":
-              _index += 1
+              _index += 1  # Include leading minus sign on negative numeric parameter.
             while _index < _length and _rtf_text[_index].isdigit():
-              _index += 1
-            _param = _rtf_text[_param_start:_index] if _index > _param_start else None
+              _index += 1  # Scan contiguous ASCII digits forming the parameter.
+            _param = _rtf_text[_param_start:_index] if _index > _param_start else None  # Extract parameter string.
             if _index < _length and _rtf_text[_index] == " ":
-              _index += 1
+              _index += 1  # Consume single space delimiter terminating the RTF control word.
             self._apply_rtf_word(_word, _param, _state, _font_map, _color_map, _style_map, _ls_map)
           else:
-            _index += 1
+            _index += 1  # Skip unrecognized non-alphabetic control symbol.
       elif _char in ("\r", "\n"):
-        _index += 1
+        _index += 1  # Ignore raw line breaks in RTF source markup.
       else:
         if _state.get("skip_chars", 0) > 0:
-          _state["skip_chars"] -= 1
+          _state["skip_chars"] -= 1  # Skip ANSI fallback character following a \uN Unicode escape.
         elif not _state.get("in_header", False):
-          self._append_rtf_char(_char, _state)
-        _index += 1
+          self._append_rtf_char(_char, _state)  # Append literal body character to active paragraph.
+        _index += 1  # Advance to next character in RTF input.
 
-    _header_extra_parts = []
-    _header_extra = _state.get("header_extra", {})
+    _header_extra_parts = []  # Assemble preserved header control words and metadata groups.
+    _header_extra = _state.get("header_extra", {})  # Retrieve header-level control words saved during parse.
     for _tag_name in sorted(_header_extra.keys()):
-      _tag_param = _header_extra[_tag_name]
+      _tag_param = _header_extra[_tag_name]  # Fetch optional numeric parameter for header tag.
       _header_extra_parts.append("\\" + _tag_name + (_tag_param if _tag_param is not None else ""))
     for _group_str in _header_groups:
-      _header_extra_parts.append(_group_str)
-    self._model.extra_header_rtf = "".join(_header_extra_parts)
-
+      _header_extra_parts.append(_group_str)  # Append preserved header destination groups verbatim.
+    self._model.extra_header_rtf = "".join(_header_extra_parts)  # Store serialized header metadata on model.
     if len(self._model.paragraphs) > 1 and self._model.paragraphs[-1]._length() == 0:
-      self._model.paragraphs.pop()
+      self._model.paragraphs.pop()  # Drop trailing empty paragraph created by final \par.
     if len(self._model.paragraphs) == 0:
-      self._model.paragraphs = [_paragraph()]
-    self._model.modified = False
-    return
+      self._model.paragraphs = [_paragraph()]  # Guarantee at least one paragraph exists in the model.
+    self._model.modified = False  # Mark freshly loaded document as unmodified.
+    _result = None  # Assign single-exit return value.
+    return _result
 
   def _draw_tab_glyph(self, _cairo_context, _center_x, _base_y, _tab_align):
     # Draw a crisp Left, Center, Right, or Decimal tab-stop marker at (_center_x, _base_y).
@@ -5121,6 +5129,26 @@ class _document_window(Gtk.Window):
     _result = max(_min_left, min(_max_left, _target_left))
     return _result
 
+  def _skip_group(self, _stripped_group):
+    # Return True when an RTF group is a non-text destination that should be skipped.
+    _prefixes = (
+      "\\pict", "\\shppict", "\\nonshppict", "\\fldinst",
+      "\\object", "\\objdata", "\\datastore", "\\themedata",
+      "\\header", "\\footer"
+    )  # Destination control words whose group bodies contain binary or non-body metadata.
+    _matched = False  # Track whether _stripped_group starts with a known skip prefix.
+    _index = 0  # Scan index across _prefixes.
+    _count = len(_prefixes)  # Total number of destination prefixes to test.
+    while _index < _count and not _matched:
+      _prefix = _prefixes[_index]  # Fetch candidate RTF destination control word.
+      if _stripped_group.startswith(_prefix):
+        _next_pos = len(_prefix)  # Character offset immediately following the candidate prefix.
+        if _next_pos >= len(_stripped_group) or not _stripped_group[_next_pos].isalpha():
+          _matched = True  # Confirm whole control-word boundary before skipping group.
+      _index += 1  # Advance to the next candidate prefix.
+    _result = _matched  # Assign match result to single-exit return variable.
+    return _result
+
   def _step_paragraph_indent(self, _delta_twips):
     # Snap left indentation to the next or previous indent stop while keeping named paragraph styles intact.
     _start_pos, _end_pos = self._get_model_selection()  # Fetch active selection start and end bounds.
@@ -5583,12 +5611,15 @@ class _document_window(Gtk.Window):
     _columns.pack_start(_right_grid, True, True, 0)
 
     _pos_label = Gtk.Label(label="Position:", xalign=0.0)
-    _init_pos_in = round(float(_working_stops[0][0]) / 1440.0, 4) if _working_stops else 0.5
-    _pos_adj = Gtk.Adjustment(value=_init_pos_in, lower=0.0, upper=_max_in, step_increment=0.125, page_increment=0.5)
-    _pos_spin = Gtk.SpinButton(adjustment=_pos_adj, climb_rate=0.125, digits=4)
+    _pos_adj = Gtk.Adjustment(value=0.0, lower=0.0, upper=_max_in, step_increment=0.125, page_increment=0.5)
+    _pos_spin = Gtk.SpinButton(adjustment=_pos_adj, climb_rate=0.0, digits=4)
+    _pos_spin.set_numeric(False)  # Allow blank text in trailing empty tab slot.
+    _pos_spin.set_snap_to_ticks(False)  # Never snap arbitrary decimal positions to step ticks.
+    _pos_spin.set_update_policy(Gtk.SpinButtonUpdatePolicy.IF_VALID)  # Ignore invalid/blank text during internal updates.
     _pos_spin.set_size_request(150, -1)
     _right_grid.attach(_pos_label, 0, 0, 1, 1)
     _right_grid.attach(_pos_spin, 1, 0, 1, 1)
+
     _align_label = Gtk.Label(label="Alignment:", xalign=0.0)
     _align_combo = Gtk.ComboBoxText()
     _align_combo.set_size_request(150, -1)
@@ -5604,23 +5635,30 @@ class _document_window(Gtk.Window):
     _right_grid.attach(_align_label, 0, 1, 1, 1)
     _right_grid.attach(_align_combo, 1, 1, 1, 1)
     _syncing_list = [False]  # Guard against recursive callbacks while rebuilding rows or syncing widgets.
+    def _on_pos_focus_out(_widget, _event):
+      # Prevent GtkSpinButton focus-out from rewriting or rounding typed text before Add or OK runs.
+      _raw = _pos_spin.get_text().strip()
+      if _raw:
+        try:
+          _val = max(0.0, min(_max_in, float(_raw)))
+          _pos_adj.set_value(_val)
+        except ValueError:
+          pass
+      _stop_default = True
+      return _stop_default
 
     def _parse_pos_twips():
-      # Parse the current Position entry text or spinner value into clamped twips, or return None if blank.
+      # Parse the current Position entry text into clamped twips, or return None if blank or invalid.
       _raw_text = _pos_spin.get_text().strip()
       if not _raw_text:
-        _result = None
+        _parsed = None
       else:
         try:
           _typed_in = max(0.0, min(_max_in, float(_raw_text)))
+          _parsed = max(0, int(round(_typed_in * 1440.0)))
         except ValueError:
-          try:
-            _pos_spin.update()
-          except Exception:
-            pass
-          _typed_in = max(0.0, min(_max_in, _pos_spin.get_value()))
-        _result = max(0, int(round(_typed_in * 1440.0)))
-      return _result
+          _parsed = None
+      return _parsed
 
     def _refresh_tab_list(_select_twips=None):
       # Rebuild Gtk.ListBox rows from _working_stops plus a trailing empty slot, and select _select_twips or the empty slot.
@@ -5659,6 +5697,7 @@ class _document_window(Gtk.Window):
       _tab_listbox.show_all()
       _tab_listbox.select_row(_target_row)
       if _target_row._stop_data is None:
+        _pos_adj.set_value(0.0)
         _pos_spin.set_text("")
         _align_combo.set_active_id("left")
         _delete_button.set_sensitive(False)
@@ -5668,8 +5707,8 @@ class _document_window(Gtk.Window):
         _align_combo.set_active_id(_stop_align if _stop_align in ("left", "center", "right", "decimal") else "left")
         _delete_button.set_sensitive(True)
       _syncing_list[0] = False
-      _result = None
-      return _result
+      _done = None
+      return _done
 
     def _on_row_selected(_listbox, _row):
       # Populate Position spinner when an existing stop is clicked, or clear it when the empty row is clicked.
@@ -5681,36 +5720,14 @@ class _document_window(Gtk.Window):
           _align_combo.set_active_id(_stop_align if _stop_align in ("left", "center", "right", "decimal") else "left")
           _delete_button.set_sensitive(True)
         else:
+          _pos_adj.set_value(0.0)
           _pos_spin.set_text("")
           _align_combo.set_active_id("left")
           _delete_button.set_sensitive(False)
           _pos_spin.grab_focus()
         _syncing_list[0] = False
-      _result = None
-      return _result
-
-    def _on_pos_changed(_widget):
-      # Live-update the currently selected existing tab row whenever Position is edited.
-      if not _syncing_list[0]:
-        _selected_row = _tab_listbox.get_selected_row()
-        if _selected_row is not None and getattr(_selected_row, "_stop_data", None) is not None:
-          _new_twips = _parse_pos_twips()
-          if _new_twips is not None:
-            _old_twips, _old_align = _selected_row._stop_data
-            _updated = []
-            for _pos, _al in _working_stops:
-              if _pos == _old_twips:
-                _updated.append((_new_twips, _old_align))
-              elif _pos != _new_twips:
-                _updated.append((_pos, _al))
-            del _working_stops[:]
-            _working_stops.extend(_updated)
-            _selected_row._stop_data = (_new_twips, _old_align)
-            _row_lbl = _selected_row.get_child()
-            if isinstance(_row_lbl, Gtk.Label):
-              _row_lbl.set_text(format(float(_new_twips) / 1440.0, ".4f") + "in")
-      _result = None
-      return _result
+      _done = None
+      return _done
 
     def _on_add_clicked(_btn):
       # Add or replace a Left tab stop from the Position entry, then select the next empty list row.
@@ -5722,8 +5739,8 @@ class _document_window(Gtk.Window):
         _working_stops.append((_new_twips, "left"))
         _refresh_tab_list(None)
       _pos_spin.grab_focus()
-      _result = None
-      return _result
+      _done = None
+      return _done
 
     def _on_delete_clicked(_btn):
       # Remove the currently selected tab stop from _working_stops and select the empty row.
@@ -5735,9 +5752,10 @@ class _document_window(Gtk.Window):
         _working_stops.extend(_filtered)
         _refresh_tab_list(None)
       _pos_spin.grab_focus()
-      _result = None
-      return _result
+      _done = None
+      return _done
 
+    _pos_spin.connect("focus-out-event", _on_pos_focus_out)
     _tab_listbox.connect("row-selected", _on_row_selected)
     _pos_spin.connect("activate", _on_add_clicked)
     _add_button.connect("clicked", _on_add_clicked)
@@ -5749,15 +5767,20 @@ class _document_window(Gtk.Window):
     _pos_spin.grab_focus()
 
     if _dialog.run() == Gtk.ResponseType.OK:
-      _working_stops.sort(key=lambda _item: _item[0])
+      _final_stops = list(_working_stops)  # Copy committed stops without mutating _working_stops prior to OK.
+      _pending_twips = _parse_pos_twips()  # Include any non-zero position typed in Position if not already defined.
+      if _pending_twips is not None and _pending_twips > 0:
+        if not any(_p == _pending_twips for (_p, _a) in _final_stops):
+          _final_stops.append((_pending_twips, "left"))
+      _final_stops.sort(key=lambda _item: _item[0])
       _orig_stops = list(getattr(_first_para, "tab_stops", []))
-      _any_diff = (_working_stops != _orig_stops) or any(
-        list(getattr(self._model.paragraphs[_idx], "tab_stops", [])) != _working_stops
+      _any_diff = (_final_stops != _orig_stops) or any(
+        list(getattr(self._model.paragraphs[_idx], "tab_stops", [])) != _final_stops
         for _idx in range(_start_para, _end_para + 1)
       )
       if _any_diff:
         self._model._push_undo((_start_para, _start_offset))
-        self._model._apply_paragraph_style(_start_para, _end_para, _tab_stops=_working_stops)
+        self._model._apply_paragraph_style(_start_para, _end_para, _tab_stops=_final_stops)
         self._sync_view_from_model((_end_para, _end_offset), (_start_para, _start_offset))
 
     _dialog.destroy()
@@ -7687,103 +7710,132 @@ class _document_window(Gtk.Window):
       _widget.queue_draw()
       _result = True
     return _result
-
   def _on_ruler_press(self, _widget, _event):
-    #  Handle left-clicks to drag indent markers or place/drag Left tab stops and double-clicks for dialogs.
+    # Handle left-clicks to drag indent markers or place/drag Left tab stops, double-clicks for dialogs, and right-clicks to remove tab stops.
     _result = False  # Initialize single-exit return value.
-    if _event.button == 1:  # Left mouse button only.
+    if _event.button in (1, 3):  # Handle left mouse button drags/clicks and right mouse button tab removal.
       _alloc = _widget.get_allocation()  # Query current ruler widget height for top/bottom hit zones.
       _sheet_left, _sheet_width, _printable_start, _printable_end, _active_para = self._ruler_geometry(_widget)
       _pixels_per_twip = 96.0 / 1440.0  # Screen conversion factor at 96 DPI.
-      _is_list = (_active_para.list_style != "none")  # True when active paragraph uses list markers.
-      _left_twips = int(getattr(_active_para, "left_indent", 0))  # Read active left indent in twips.
-      _first_twips = int(getattr(_active_para, "first_indent", 0))  # Read active first-line indent in twips.
-      _right_twips = int(getattr(_active_para, "right_indent", 0))  # Read active right indent in twips.
-
-      if _is_list:
-        _body_x = _printable_start + (float(720 + _left_twips) * _pixels_per_twip)  # List body X position.
-        _first_x = _printable_start + (float(360 + _left_twips + _first_twips) * _pixels_per_twip)  # Marker X.
-      else:
-        _body_x = _printable_start + (float(_left_twips) * _pixels_per_twip)  # Normal left indent X.
-        _first_x = _printable_start + (float(_left_twips + _first_twips) * _pixels_per_twip)  # First-line X.
-      _right_x = _printable_end - (float(_right_twips) * _pixels_per_twip)  # Right indent X position.
-
-      _band_top = 4.0  # Top Y coordinate of ruler scale band.
-      _band_bottom = _band_top + max(12.0, float(_alloc.height) - 8.0)  # Bottom Y coordinate of ruler band.
-      _bot_y = round(_band_bottom) + 1.5  # Bottom edge of lower indent markers.
-      _mid_y = float(_alloc.height) / 2.0  # Split ruler vertically between top first-line and bottom markers.
-      _hit_indent = None  # Store "first", "hanging", "left", or "right" if an indent marker was clicked.
-      if _event.y <= _mid_y and abs(float(_event.x) - _first_x) <= 7.0:
-        _hit_indent = "first"  # Top downward pentagon controls first-line indentation.
-      elif _event.y > _mid_y:
-        _dist_left = abs(float(_event.x) - _body_x)
-        _dist_right = abs(float(_event.x) - _right_x)
-        if _dist_left <= 7.0 and _dist_left <= _dist_right:
-          if float(_event.y) >= (_bot_y - 4.0):
-            _hit_indent = "left"  # Bottom rectangular block moves left_indent + first_indent together.
-          else:
-            _hit_indent = "hanging"  # Middle upward pentagon moves body left_indent while keeping first line fixed.
-        elif _dist_right <= 7.0:
-          _hit_indent = "right"  # Bottom-right pentagon controls right indentation.
-
-      if _hit_indent is not None:
-        if _event.type == Gdk.EventType._2BUTTON_PRESS:
-          self._ruler_drag = None  # Cancel drag preview before opening Paragraph dialog.
-          _widget.queue_draw()
-          self._on_paragraph_dialog(None)  # Open Paragraph dialog on double-click of an indent marker.
-        elif _event.type == Gdk.EventType.BUTTON_PRESS:
-          self._ruler_drag = {
-            "kind": "indent",
-            "marker": _hit_indent,
-            "left_twips": _left_twips,
-            "first_twips": _first_twips,
-            "orig_left_twips": _left_twips,
-            "orig_first_twips": _first_twips,
-            "right_twips": _right_twips
-          }  # Begin live indent marker drag preview.
-          _widget.queue_draw()
-        _result = True
-      elif _sheet_left <= _event.x <= (_sheet_left + _sheet_width):
-        if _event.type == Gdk.EventType._2BUTTON_PRESS:
-          self._ruler_drag = None  # Cancel drag preview before opening Tabs dialog.
-          _widget.queue_draw()
-          self._on_tabs_dialog(None)  # Display Tabs dialog on double-click of ruler track.
-          _result = True
-        elif _event.type == Gdk.EventType.BUTTON_PRESS:
+      if _event.button == 3:
+        if _event.type == Gdk.EventType.BUTTON_PRESS and _sheet_left <= _event.x <= (_sheet_left + _sheet_width):
           _stops = list(getattr(_active_para, "tab_stops", []))  # Copy active paragraph tab stops.
-          _hit_index = -1  # Index of clicked tab stop, or -1 if none.
+          _hit_index = -1  # Index of right-clicked tab stop, or -1 if none.
           _best_dist = 7.0  # Maximum hit radius in pixels.
           _index = 0
           while _index < len(_stops):
             _stop_twips, _stop_align = _stops[_index]
             _stop_x = _printable_start + (float(_stop_twips) * _pixels_per_twip)  # Stop position in pixels.
-            _dist = abs(float(_event.x) - _stop_x)  # Distance from click to tab marker.
+            _dist = abs(float(_event.x) - _stop_x)  # Distance from right-click to tab marker.
             if _dist <= _best_dist:
-              _best_dist = _dist  # Record closest matching tab stop.
+              _best_dist = _dist  # Record closest matching tab stop within 7 pixels.
               _hit_index = _index
             _index += 1
-
-          _snap = not bool(_event.state & Gdk.ModifierType.MOD1_MASK)  # Snap to 1/8-inch grid unless Alt held.
           if _hit_index >= 0:
-            _pos_twips, _align = _stops[_hit_index]
+            _removed_pos = _stops[_hit_index][0]  # Twip offset of the right-clicked tab stop.
+            _start_pos, _end_pos = self._get_model_selection()  # Fetch active paragraph selection bounds.
+            _first_para = min(_start_pos[0], _end_pos[0])  # First selected paragraph index.
+            _last_para = max(_start_pos[0], _end_pos[0])  # Last selected paragraph index.
+            self._model._push_undo(_start_pos)  # Snapshot document before removing the tab stop.
+            _para_idx = _first_para
+            while _para_idx <= _last_para:
+              _target_para = self._model.paragraphs[_para_idx]  # Fetch target paragraph in selection.
+              _target_para.tab_stops = [
+                (_p, _a) for (_p, _a) in getattr(_target_para, "tab_stops", []) if _p != _removed_pos
+              ]  # Remove matching tab stop from paragraph.
+              _para_idx += 1
+            self._model.modified = True  # Mark document as modified after removing tab stop.
+            self._sync_view_from_model(_start_pos, _end_pos)  # Re-apply Pango tab arrays and redraw ruler.
+            _result = True
+      else:
+        _is_list = (_active_para.list_style != "none")  # True when active paragraph uses list markers.
+        _left_twips = int(getattr(_active_para, "left_indent", 0))  # Read active left indent in twips.
+        _first_twips = int(getattr(_active_para, "first_indent", 0))  # Read active first-line indent in twips.
+        _right_twips = int(getattr(_active_para, "right_indent", 0))  # Read active right indent in twips.
+
+        if _is_list:
+          _body_x = _printable_start + (float(720 + _left_twips) * _pixels_per_twip)  # List body X position.
+          _first_x = _printable_start + (float(360 + _left_twips + _first_twips) * _pixels_per_twip)  # Marker X.
+        else:
+          _body_x = _printable_start + (float(_left_twips) * _pixels_per_twip)  # Normal left indent X.
+          _first_x = _printable_start + (float(_left_twips + _first_twips) * _pixels_per_twip)  # First-line X.
+        _right_x = _printable_end - (float(_right_twips) * _pixels_per_twip)  # Right indent X position.
+
+        _band_top = 4.0  # Top Y coordinate of ruler scale band.
+        _band_bottom = _band_top + max(12.0, float(_alloc.height) - 8.0)  # Bottom Y coordinate of ruler band.
+        _bot_y = round(_band_bottom) + 1.5  # Bottom edge of lower indent markers.
+        _mid_y = float(_alloc.height) / 2.0  # Split ruler vertically between top first-line and bottom markers.
+        _hit_indent = None  # Store "first", "hanging", "left", or "right" if an indent marker was clicked.
+        if _event.y <= _mid_y and abs(float(_event.x) - _first_x) <= 7.0:
+          _hit_indent = "first"  # Top downward pentagon controls first-line indentation.
+        elif _event.y > _mid_y:
+          _dist_left = abs(float(_event.x) - _body_x)
+          _dist_right = abs(float(_event.x) - _right_x)
+          if _dist_left <= 7.0 and _dist_left <= _dist_right:
+            if float(_event.y) >= (_bot_y - 4.0):
+              _hit_indent = "left"  # Bottom rectangular block moves left_indent + first_indent together.
+            else:
+              _hit_indent = "hanging"  # Middle upward pentagon moves body left_indent while keeping first line fixed.
+          elif _dist_right <= 7.0:
+            _hit_indent = "right"  # Bottom-right pentagon controls right indentation.
+        if _hit_indent is not None:
+          if _event.type == Gdk.EventType._2BUTTON_PRESS:
+            self._ruler_drag = None  # Cancel drag preview before opening Paragraph dialog.
+            _widget.queue_draw()
+            self._on_paragraph_dialog(None)  # Open Paragraph dialog on double-click of an indent marker.
+          elif _event.type == Gdk.EventType.BUTTON_PRESS:
             self._ruler_drag = {
-              "kind": "tab",
-              "index": _hit_index,
-              "pos_twips": _pos_twips,
-              "align": "left",
-              "torn_off": False
-            }  # Drag existing Left tab stop.
-          else:
-            _new_twips = self._ruler_pixels_to_twips(_event.x, _printable_start, _snap)  # Convert click X to twips.
-            self._ruler_drag = {
-              "kind": "tab",
-              "index": -1,
-              "pos_twips": _new_twips,
-              "align": "left",
-              "torn_off": False
-            }  # Place and drag new Left tab stop.
-          _widget.queue_draw()
+              "kind": "indent",
+              "marker": _hit_indent,
+              "left_twips": _left_twips,
+              "first_twips": _first_twips,
+              "orig_left_twips": _left_twips,
+              "orig_first_twips": _first_twips,
+              "right_twips": _right_twips
+            }  # Begin live indent marker drag preview.
+            _widget.queue_draw()
           _result = True
+        elif _sheet_left <= _event.x <= (_sheet_left + _sheet_width):
+          if _event.type == Gdk.EventType._2BUTTON_PRESS:
+            self._ruler_drag = None  # Cancel drag preview before opening Tabs dialog.
+            _widget.queue_draw()
+            self._on_tabs_dialog(None)  # Display Tabs dialog on double-click of ruler track.
+            _result = True
+          elif _event.type == Gdk.EventType.BUTTON_PRESS:
+            _stops = list(getattr(_active_para, "tab_stops", []))  # Copy active paragraph tab stops.
+            _hit_index = -1  # Index of clicked tab stop, or -1 if none.
+            _best_dist = 7.0  # Maximum hit radius in pixels.
+            _index = 0
+            while _index < len(_stops):
+              _stop_twips, _stop_align = _stops[_index]
+              _stop_x = _printable_start + (float(_stop_twips) * _pixels_per_twip)  # Stop position in pixels.
+              _dist = abs(float(_event.x) - _stop_x)  # Distance from click to tab marker.
+              if _dist <= _best_dist:
+                _best_dist = _dist  # Record closest matching tab stop.
+                _hit_index = _index
+              _index += 1
+
+            _snap = not bool(_event.state & Gdk.ModifierType.MOD1_MASK)  # Snap to 1/8-inch grid unless Alt held.
+            if _hit_index >= 0:
+              _pos_twips, _align = _stops[_hit_index]
+              self._ruler_drag = {
+                "kind": "tab",
+                "index": _hit_index,
+                "pos_twips": _pos_twips,
+                "align": "left",
+                "torn_off": False
+              }  # Drag existing Left tab stop.
+            else:
+              _new_twips = self._ruler_pixels_to_twips(_event.x, _printable_start, _snap)  # Convert click X to twips.
+              self._ruler_drag = {
+                "kind": "tab",
+                "index": -1,
+                "pos_twips": _new_twips,
+                "align": "left",
+                "torn_off": False
+              }  # Place and drag new Left tab stop.
+            _widget.queue_draw()
+            _result = True
     return _result
 
   def _on_ruler_release(self, _widget, _event):
@@ -8530,7 +8582,7 @@ class _document_window(Gtk.Window):
     _max_twips = int(max(0, self._model.paper_width - self._model.margin_left - self._model.margin_right))
     _raw_twips = int(round((float(_x_px) - float(_printable_start)) * _twips_per_px))
     if _snap:
-      _raw_twips = int(round(float(_raw_twips) / 180.0)) * 180
+      _raw_twips = int(round(float(_raw_twips) / 90.0)) * 90
     _result = max(0, min(_max_twips, _raw_twips))
     return _result
 
